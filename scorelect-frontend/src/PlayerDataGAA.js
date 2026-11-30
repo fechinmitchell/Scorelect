@@ -1,10 +1,10 @@
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import PropTypes from 'prop-types';
 import { Link } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { firestore } from './firebase';
-import { getAuth } from 'firebase/auth';
+import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { useCalibrationModel, calculateXP, calculateXG } from './components/Model2026';
 
 import './PlayerDataGAA.css';
@@ -42,6 +42,7 @@ function getMatchTeams(gameName = '') {
   return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : gameName;
 }
 
+// "All columns" view (the original full set)
 const LEADERBOARD_COLUMNS = [
   { key: 'totalShots',  label: 'Shots',        decimals: 0, perGame: true },
   { key: 'xGoals',      label: 'xG',           decimals: 2, perGame: true },
@@ -49,28 +50,126 @@ const LEADERBOARD_COLUMNS = [
   { key: 'xPoints',     label: 'xP',           decimals: 1, perGame: true },
   { key: 'points',      label: 'Points',       decimals: 0, perGame: true, compareTo: 'xPoints' },
   { key: 'xScore',      label: 'xScore',       decimals: 1, perGame: true },
-  { key: 'score',       label: 'Score',        decimals: 0, perGame: true, compareTo: 'xScore' },
+  { key: 'score',       label: 'Score',        decimals: 0, perGame: true, strong: true },
   { key: 'diff',        label: 'Diff',         decimals: 1, perGame: true, signed: true },
   { key: 'twoPointers', label: '2PT',          decimals: 0, perGame: true },
   { key: 'onePointers', label: '1PT',          decimals: 0, perGame: true },
-  { key: 'avgDist',     label: 'Avg Dist (m)', decimals: 1, perGame: false },
+  { key: 'avgDist',     label: 'Avg Dist',     decimals: 1, perGame: false, suffix: ' m' },
   { key: 'misses',      label: 'Misses',       decimals: 0, perGame: true },
-  { key: 'accuracy',    label: 'Accuracy',     decimals: 0, perGame: false },
+  { key: 'accuracy',    label: 'Accuracy',     decimals: 0, perGame: false, percent: true },
 ];
 
+// "Key stats" view: fewer columns, expected values shown beside actuals
+const KEY_COLUMNS = [
+  { key: 'totalShots',  label: 'Shots',       decimals: 0, perGame: true },
+  { key: 'score',       label: 'Score',       decimals: 0, perGame: true, strong: true },
+  { key: 'xScore',      label: 'xScore',      decimals: 1, perGame: true, muted: true },
+  { key: 'diff',        label: 'Diff',        decimals: 1, perGame: true, signed: true },
+  { key: 'goals',       label: 'Goals (xG)',  decimals: 0, perGame: true, compareTo: 'xGoals', expected: 'xGoals' },
+  { key: 'points',      label: 'Points (xP)', decimals: 0, perGame: true, compareTo: 'xPoints', expected: 'xPoints' },
+  { key: 'twoPointers', label: '2PT',         decimals: 0, perGame: true },
+  { key: 'accuracy',    label: 'Acc.',        decimals: 0, perGame: false, percent: true },
+  { key: 'avgDist',     label: 'Avg dist',    decimals: 1, perGame: false, suffix: ' m' },
+];
+
+// Sort options offered on the phone
+const PHONE_SORTS = [
+  { key: 'score', label: 'Score' },
+  { key: 'diff', label: 'Score vs expected' },
+  { key: 'xScore', label: 'xScore' },
+  { key: 'points', label: 'Points' },
+  { key: 'goals', label: 'Goals' },
+  { key: 'twoPointers', label: '2-pointers' },
+  { key: 'totalShots', label: 'Shots' },
+  { key: 'accuracy', label: 'Accuracy' },
+  { key: 'player', label: 'Name' },
+];
+
+const SHOT_TYPES = [['all', 'All'], ['play', 'From play'], ['placed', 'Placed balls']];
+
 const GREEN = '#50FA7B';
-const RED = '#FF5555';
-const WHITE = '#FFFFFF';
+const RED = '#FF6B6B';
 
 /*******************************************
- * CALIBRATION DATA HOOK
- * Builds probability model from historical data
+ * SMALL HELPERS
  *******************************************/
+const signed = (n, d = 1) => `${n > 0 ? '+' : ''}${n.toFixed(d)}`;
+const formatInt = (n) => Math.round(n).toLocaleString('en-IE');
+const formatDec = (n, d = 1) => Number(n).toLocaleString('en-IE', { minimumFractionDigits: d, maximumFractionDigits: d });
 
+// Value for a column, optionally per game
+const colValue = (p, col, perGame) => {
+  const v = p[col.key] || 0;
+  return perGame && col.perGame ? v / (p.games || 1) : v;
+};
+
+const colText = (p, col, perGame) => {
+  if (col.percent) return `${(p[col.key] || 0).toFixed(0)}%`;
+  const d = perGame && col.perGame ? Math.max(col.decimals, 1) : col.decimals;
+  const text = colValue(p, col, perGame).toFixed(d);
+  if (col.signed && Number(text) > 0) return `+${text}`;
+  return `${text}${col.suffix || ''}`;
+};
+
+const expectedText = (p, col, perGame) => {
+  const v = p[col.expected] || 0;
+  return (perGame ? v / (p.games || 1) : v).toFixed(1);
+};
+
+// Actual vs expected: green when at or above the model, red when below
+const compareColour = (p, col) => ((p[col.compareTo] || 0) > (p[col.key] || 0) ? RED : GREEN);
+
+// Search + sort shared by the laptop table and the phone cards
+function filterAndSort(data, { search, sortKey, sortDir, perGame }) {
+  const filtered = data.filter(p => {
+    const name = String(p.player ?? '').trim();
+    if (name.toLowerCase() === 'unknown') return false;
+    if (/\d/.test(name)) return false;
+    return name.toLowerCase().includes(search.toLowerCase());
+  });
+  return [...filtered].sort((a, b) => {
+    if (sortKey === 'player' || sortKey === 'team') {
+      const cmp = String(a[sortKey]).localeCompare(String(b[sortKey]));
+      return sortDir === 'asc' ? cmp : -cmp;
+    }
+    const col = LEADERBOARD_COLUMNS.find(c => c.key === sortKey);
+    if (!col) return 0;
+    const av = colValue(a, col, perGame);
+    const bv = colValue(b, col, perGame);
+    return sortDir === 'asc' ? av - bv : bv - av;
+  });
+}
+
+// Phone detection: CSS width, with a fallback for phones that report a desktop width
+function isPhoneScreen() {
+  if (typeof window === 'undefined') return false;
+  if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) return true;
+  const shortSide = Math.min(window.screen.width, window.screen.height);
+  const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  return touch && shortSide <= 768;
+}
 
 /*******************************************
  * HOOKS
  *******************************************/
+function useIsPhone() {
+  const [isPhone, setIsPhone] = useState(isPhoneScreen);
+  useEffect(() => {
+    const update = () => setIsPhone(isPhoneScreen());
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, []);
+  return isPhone;
+}
+
+// Keeps the signed-in user in state, so admin-only buttons and "My data"
+// appear as soon as Firebase finishes restoring the session
+function useCurrentUser() {
+  const [user, setUser] = useState(() => getAuth().currentUser);
+  useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
+  return user;
+}
+
 function useFetchPublicConfig() {
   const [config, setConfig] = useState({ userId: null, datasetName: null });
   const [loading, setLoading] = useState(true);
@@ -104,16 +203,16 @@ function useFetchDatasetStructure(userId) {
         const gamesCollectionRef = collection(firestore, `savedGames/${userId}/games`);
         const snapshot = await getDocs(gamesCollectionRef);
         const structure = [];
-        
+
         snapshot.docs.forEach(docSnap => {
           const data = docSnap.data();
           const datasetName = data.datasetName || docSnap.id;
           const isGAA = data.sport === 'GAA' || !data.sport;
           if (!isGAA) return;
-          
+
           let dataset = structure.find(d => d.datasetName === datasetName);
           if (!dataset) { dataset = { datasetName, games: [] }; structure.push(dataset); }
-          
+
           const gameData = data.gameData || [];
           const gameDataArray = Array.isArray(gameData) ? gameData : Object.values(gameData);
           dataset.games.push({
@@ -122,7 +221,7 @@ function useFetchDatasetStructure(userId) {
             shotCount: gameDataArray.length,
           });
         });
-        
+
         structure.sort((a, b) => a.datasetName.localeCompare(b.datasetName));
         setDatasetStructure(structure);
       } catch (err) {
@@ -137,41 +236,48 @@ function useFetchDatasetStructure(userId) {
   return { datasetStructure, loading };
 }
 
+// Loads every selected game at the same time (was one after another)
 function useFetchMultipleGames(userId, selectedGameIds) {
   const [combinedData, setCombinedData] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+
     async function fetchGames() {
       if (!userId || !selectedGameIds || selectedGameIds.length === 0) {
         setCombinedData([]); setLoading(false); return;
       }
       setLoading(true);
       try {
+        const snaps = await Promise.all(
+          selectedGameIds.map(gameId => getDoc(doc(firestore, `savedGames/${userId}/games`, gameId)))
+        );
+        if (cancelled) return;
+
         const allShots = [];
-        for (const gameId of selectedGameIds) {
-          const docRef = doc(firestore, `savedGames/${userId}/games`, gameId);
-          const docSnap = await getDoc(docRef);
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            const gameData = data.gameData || [];
-            const gameDataArray = Array.isArray(gameData) ? gameData : Object.values(gameData);
-            gameDataArray.forEach(shot => allShots.push({
-              ...shot,
-              _gameId: gameId,
-              gameName: data.gameName || gameId,
-              matchDate: shot.matchDate || data.matchDate || null,
-            }));
-          }
-        }
+        snaps.forEach((docSnap, i) => {
+          if (!docSnap.exists()) return;
+          const gameId = selectedGameIds[i];
+          const data = docSnap.data();
+          const gameData = data.gameData || [];
+          const gameDataArray = Array.isArray(gameData) ? gameData : Object.values(gameData);
+          gameDataArray.forEach(shot => allShots.push({
+            ...shot,
+            _gameId: gameId,
+            gameName: data.gameName || gameId,
+            matchDate: shot.matchDate || data.matchDate || null,
+          }));
+        });
         setCombinedData(allShots);
       } catch (err) {
         console.error('Error fetching games:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     fetchGames();
+    return () => { cancelled = true; };
   }, [userId, selectedGameIds]);
 
   return { combinedData, loading };
@@ -187,8 +293,22 @@ function translateShotToOneSide(shot) {
 }
 
 /*******************************************
- * COMPONENTS
+ * SMALL COMPONENTS
  *******************************************/
+function Icon({ d, size = 16, children }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {d && <path d={d} />}
+      {children}
+    </svg>
+  );
+}
+Icon.propTypes = { d: PropTypes.string, size: PropTypes.number, children: PropTypes.node };
+
+const PULSE = 'M22 12h-4l-3 9L9 3l-3 9H2';
+const GEAR = 'M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1';
+
 function LoadingSpinner({ message = 'Loading...' }) {
   return <div className="pdg-loading"><div className="pdg-spinner"></div><p>{message}</p></div>;
 }
@@ -197,164 +317,393 @@ function EmptyState({ title, message }) {
   return <div className="pdg-empty"><h3>{title}</h3><p>{message}</p></div>;
 }
 
-function StatCard({ label, value }) {
+function StatCard({ label, value, sub, subTone }) {
   return (
     <div className="pdg-stat-card">
-      <span className="pdg-stat-value">{value}</span>
       <span className="pdg-stat-label">{label}</span>
+      <span className="pdg-stat-value">{value}</span>
+      {sub && <span className={`pdg-stat-sub ${subTone || ''}`}>{sub}</span>}
     </div>
   );
 }
 
-function GameSelector({ games, selectedGameIds, onToggleGame, onSelectAll, onDeselectAll }) {
-  const [collapsed, setCollapsed] = useState(games.length > 12);
-  const allSelected = games.every(g => selectedGameIds.includes(g.id));
-  
+function Segmented({ options, value, onChange, className = '' }) {
   return (
-    <div className="pdg-game-selector">
-      <div className="pdg-game-header">
-        <div className="pdg-game-title" onClick={() => setCollapsed(!collapsed)}>
-          <h4>Games</h4>
-          <span className="pdg-badge">{selectedGameIds.length} / {games.length}</span>
-          <span className={`pdg-chevron ${collapsed ? '' : 'open'}`}>&#9660;</span>
-        </div>
-        <button className="pdg-btn-text" onClick={allSelected ? onDeselectAll : onSelectAll}>
-          {allSelected ? 'Deselect All' : 'Select All'}
+    <div className={`pdg-toggle-group ${className}`} role="group">
+      {options.map(([v, label]) => (
+        <button key={String(v)} type="button" className={`pdg-toggle ${value === v ? 'active' : ''}`} onClick={() => onChange(v)}>
+          {label}
         </button>
-      </div>
-      {!collapsed && (
-        <div className="pdg-game-grid">
-          {games.map(game => (
-            <label key={game.id} className={`pdg-game-item ${selectedGameIds.includes(game.id) ? 'selected' : ''}`}>
-              <input type="checkbox" checked={selectedGameIds.includes(game.id)} onChange={() => onToggleGame(game.id)} />
-              <span className="pdg-game-name">{game.gameName}</span>
-              <span className="pdg-game-shots">{game.shotCount}</span>
-            </label>
-          ))}
+      ))}
+    </div>
+  );
+}
+
+function GameList({ games, selectedGameIds, onToggleGame, limit }) {
+  const shown = limit ? games.slice(0, limit) : games;
+  return (
+    <div className="pdg-game-list">
+      {shown.map(game => (
+        <label key={game.id} className={`pdg-game-item ${selectedGameIds.includes(game.id) ? 'selected' : ''}`}>
+          <input type="checkbox" checked={selectedGameIds.includes(game.id)} onChange={() => onToggleGame(game.id)} />
+          <span className="pdg-game-name">{game.gameName}</span>
+          <span className="pdg-game-shots">{game.shotCount} shots</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+// Laptop: the big checkbox grid becomes a "32 of 32 games" dropdown
+function GamesDropdown({ games, selectedGameIds, onToggleGame, onSelectAll, onDeselectAll }) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const allSelected = games.length > 0 && games.every(g => selectedGameIds.includes(g.id));
+
+  return (
+    <div className="pdg-field pdg-games" ref={wrapRef}>
+      <span className="pdg-field-label">Games</span>
+      <button type="button" className="pdg-games-btn" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        {selectedGameIds.length} of {games.length} games
+        <Icon d="m6 9 6 6 6-6" size={14} />
+      </button>
+      {open && (
+        <div className="pdg-games-pop" role="dialog" aria-label="Choose games">
+          <div className="pdg-games-pop-head">
+            <span>{selectedGameIds.length} selected</span>
+            <button type="button" className="pdg-btn-text" onClick={allSelected ? onDeselectAll : onSelectAll}>
+              {allSelected ? 'Deselect all' : 'Select all'}
+            </button>
+          </div>
+          <GameList games={games} selectedGameIds={selectedGameIds} onToggleGame={onToggleGame} />
         </div>
       )}
     </div>
   );
 }
 
-function MainLeaderboard({ data, userId, gameIds }) {
-  const [sortKey, setSortKey] = useState('score');
-  const [sortDir, setSortDir] = useState('desc');
-  const [search, setSearch] = useState('');
-  const [perGame, setPerGame] = useState(false);
+/*******************************************
+ * LAPTOP LEADERBOARD
+ *******************************************/
+function MainLeaderboard({
+  rows, totalPlayers, userId, gameIds,
+  perGame, setPerGame, columnsMode, setColumnsMode,
+  search, setSearch, sortKey, sortDir, onSort,
+}) {
+  const columns = columnsMode === 'key' ? KEY_COLUMNS : LEADERBOARD_COLUMNS;
 
-  const valueFor = (p, col) => {
-    const v = p[col.key] || 0;
-    return perGame && col.perGame ? v / (p.games || 1) : v;
-  };
-
-  const sorted = useMemo(() => {
-    const filtered = data.filter(p => {
-      const name = String(p.player ?? '').trim();
-      if (name.toLowerCase() === 'unknown') return false;
-      if (/\d/.test(name)) return false;
-      return name.toLowerCase().includes(search.toLowerCase());
-    });
-    return [...filtered].sort((a, b) => {
-      if (sortKey === 'player' || sortKey === 'team') {
-        const cmp = String(a[sortKey]).localeCompare(String(b[sortKey]));
-        return sortDir === 'asc' ? cmp : -cmp;
-      }
-      const col = LEADERBOARD_COLUMNS.find(c => c.key === sortKey);
-      if (!col) return 0;
-      const div = (p) => (perGame && col.perGame ? (p.games || 1) : 1);
-      const av = (a[col.key] || 0) / div(a);
-      const bv = (b[col.key] || 0) / div(b);
-      return sortDir === 'asc' ? av - bv : bv - av;
-    });
-  }, [data, sortKey, sortDir, search, perGame]);
-
-  const handleSort = (key) => {
-    if (sortKey === key) setSortDir(d => (d === 'desc' ? 'asc' : 'desc'));
-    else { setSortKey(key); setSortDir('desc'); }
-  };
-
-  const arrow = (key) => sortKey === key
+  const arrow = (key) => (sortKey === key
     ? <span className="pdg-sort-arrow">{sortDir === 'desc' ? ' ↓' : ' ↑'}</span>
-    : null;
+    : null);
 
-  const fmt = (p, col) => {
-    if (col.key === 'accuracy') return `${(p.accuracy || 0).toFixed(0)}%`;
-    const d = perGame && col.perGame ? Math.max(col.decimals, 1) : col.decimals;
-    const text = valueFor(p, col).toFixed(d);
-    return col.signed && Number(text) > 0 ? `+${text}` : text;
-  };
-
-  const cellColour = (p, col) => {
-    if (col.compareTo) {
-      return (p[col.compareTo] || 0) > (p[col.key] || 0) ? RED : GREEN;
-    }
-    if (col.signed) {
-      const v = Number(valueFor(p, col).toFixed(col.decimals));
-      return v > 0 ? GREEN : v < 0 ? RED : WHITE;
-    }
-    return WHITE;
-  };
+  const ariaSort = (key) => (sortKey === key ? (sortDir === 'desc' ? 'descending' : 'ascending') : 'none');
 
   return (
     <div className="pdg-main-board">
       <div className="pdg-board-header">
-        <div>
-          <h3>Full Leaderboard {perGame ? '(Per Game)' : '(Totals)'}</h3>
-          <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#b0b0b0' }}>
-            Click on a player to view trends
-          </p>
+        <div className="pdg-board-title">
+          <h3>Leaderboard</h3>
+          <span>
+            {totalPlayers} players · {perGame ? 'per game' : 'totals'} · click a player for trends
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <div className="pdg-toggle-group">
-            <button className={`pdg-toggle ${!perGame ? 'active' : ''}`} onClick={() => setPerGame(false)}>Totals</button>
-            <button className={`pdg-toggle ${perGame ? 'active' : ''}`} onClick={() => setPerGame(true)}>Per Game</button>
-          </div>
-          <div className="pdg-search">
-            <input type="text" placeholder="Search players..." value={search} onChange={e => setSearch(e.target.value)} />
-          </div>
+        <Segmented options={[[false, 'Totals'], [true, 'Per game']]} value={perGame} onChange={setPerGame} className="is-small" />
+        <Segmented options={[['key', 'Key stats'], ['all', 'All columns']]} value={columnsMode} onChange={setColumnsMode} className="is-small is-neutral" />
+        <div className="pdg-search">
+          <input type="text" aria-label="Search players" placeholder="Search players…" value={search} onChange={e => setSearch(e.target.value)} />
         </div>
       </div>
+
       <div className="pdg-table-wrap">
         <table className="pdg-table">
           <thead>
             <tr>
-              <th onClick={() => handleSort('team')} className="pdg-sortable">Team{arrow('team')}</th>
-              <th onClick={() => handleSort('player')} className="pdg-sortable">Player{arrow('player')}</th>
-              {LEADERBOARD_COLUMNS.map(col => (
-                <th key={col.key} onClick={() => handleSort(col.key)} className="pdg-sortable">
+              <th className="pdg-rank-col">#</th>
+              <th onClick={() => onSort('player')} className="pdg-sortable" aria-sort={ariaSort('player')}>Player{arrow('player')}</th>
+              {columns.map(col => (
+                <th key={col.key} onClick={() => onSort(col.key)} className={`pdg-sortable ${sortKey === col.key ? 'is-sorted' : ''}`} aria-sort={ariaSort(col.key)}>
                   {col.label}{arrow(col.key)}
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {sorted.map(p => (
+            {rows.map((p, i) => (
               <tr key={`${p.team}-${p.player}`}>
-                <td style={{ color: WHITE }}>{p.team}</td>
-                <td>
-                  <Link
-                    to="/team-trends"
-                    state={{ teamName: p.team, playerName: p.player, userId, gameIds }}
-                    style={{ color: WHITE }}
-                  >
+                <td className="pdg-rank-col">{i + 1}</td>
+                <td className="pdg-player-cell">
+                  <Link to="/team-trends" state={{ teamName: p.team, playerName: p.player, userId, gameIds }}>
                     {p.player}
                   </Link>
+                  <span>{p.team} · {p.games} {p.games === 1 ? 'game' : 'games'}</span>
                 </td>
-                {LEADERBOARD_COLUMNS.map(col => (
-                  <td key={col.key} style={{ color: cellColour(p, col), fontWeight: col.compareTo || col.signed ? 600 : 400 }}>
-                    {fmt(p, col)}
-                  </td>
-                ))}
+                {columns.map(col => {
+                  if (col.signed) {
+                    const v = Number(colValue(p, col, perGame).toFixed(col.decimals));
+                    const tone = v > 0 ? 'up' : v < 0 ? 'down' : 'flat';
+                    return (
+                      <td key={col.key}><span className={`pdg-diff-chip ${tone}`}>{colText(p, col, perGame)}</span></td>
+                    );
+                  }
+                  const style = col.compareTo
+                    ? { color: compareColour(p, col), fontWeight: 600 }
+                    : col.strong ? { fontWeight: 700 } : col.muted ? { color: 'var(--text-secondary)' } : undefined;
+                  return (
+                    <td key={col.key} style={style}>
+                      {colText(p, col, perGame)}
+                      {col.expected && <span className="pdg-expected"> ({expectedText(p, col, perGame)})</span>}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
         </table>
+        {rows.length === 0 && <div className="pdg-table-empty">No players match “{search}”</div>}
       </div>
     </div>
   );
 }
 
+/*******************************************
+ * PHONE COMPONENTS
+ *******************************************/
+function PhonePlayerCard({ p, rank, perGame, onOpen }) {
+  const diff = perGame ? p.diff / (p.games || 1) : p.diff;
+  const tone = diff > 0.05 ? 'up' : diff < -0.05 ? 'down' : 'flat';
+  const per = (v, d = 1) => (perGame ? (v / (p.games || 1)).toFixed(d) : String(v));
+  return (
+    <button type="button" className="pdg-m-card" onClick={onOpen}>
+      <div className="pdg-m-card-top">
+        <span className="pdg-m-rank">{rank}</span>
+        <span className="pdg-m-who">
+          <strong>{p.player}</strong>
+          <span>{p.team} · {p.games} {p.games === 1 ? 'game' : 'games'}</span>
+        </span>
+        <span className="pdg-m-score">
+          <b>{per(p.score)}</b>
+          <small>xScore {(perGame ? p.xScore / (p.games || 1) : p.xScore).toFixed(1)}</small>
+        </span>
+        <span className={`pdg-diff-chip ${tone}`}>{signed(diff)}</span>
+      </div>
+      <div className="pdg-m-card-stats">
+        <span>Shots <b>{per(p.totalShots)}</b></span>
+        <span>Goals <b style={{ color: p.goals >= p.xGoals ? GREEN : RED }}>{per(p.goals)}</b></span>
+        <span>Pts <b style={{ color: p.points >= p.xPoints ? GREEN : RED }}>{per(p.points)}</b></span>
+        <span>Acc <b>{p.accuracy.toFixed(0)}%</b></span>
+      </div>
+    </button>
+  );
+}
+
+function PhonePlayerDetail({ p, rank, perGame, setPerGame, onClose, userId, gameIds }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const g = p.games || 1;
+  const per = (v, d = 1) => (perGame ? (v / g).toFixed(d) : (Number.isInteger(v) ? String(v) : v.toFixed(d)));
+  const score = perGame ? p.score / g : p.score;
+  const xScore = perGame ? p.xScore / g : p.xScore;
+  const diff = score - xScore;
+  const max = Math.max(score, xScore, 0.0001);
+
+  const tiles = [
+    { label: 'GOALS', value: per(p.goals), sub: `xG ${per(p.xGoals, 1)}`, colour: p.goals >= p.xGoals ? GREEN : RED },
+    { label: 'POINTS', value: per(p.points), sub: `xP ${per(p.xPoints, 1)}`, colour: p.points >= p.xPoints ? GREEN : RED },
+    { label: 'ACCURACY', value: `${p.accuracy.toFixed(0)}%`, sub: `${p.scored} of ${p.totalShots}` },
+    { label: '2PT', value: per(p.twoPointers), sub: 'outside the arc' },
+    { label: '1PT', value: per(p.onePointers), sub: 'inside the arc' },
+    { label: 'MISSES', value: per(p.misses), sub: 'wide, short, post' },
+    { label: 'SHOTS', value: per(p.totalShots), sub: perGame ? 'per game' : `${(p.totalShots / g).toFixed(1)} per game` },
+    { label: 'AVG DIST', value: p.avgDist.toFixed(1), sub: 'metres' },
+    { label: 'GAMES', value: String(p.games), sub: 'in selection' },
+  ];
+
+  return (
+    <div className="pdg-m-detail" role="dialog" aria-modal="true" aria-label={`${p.player} stats`}>
+      <header className="pdg-m-detail-head">
+        <button type="button" className="pdg-m-back" onClick={onClose}>
+          <Icon d="m15 6-6 6 6 6" size={18} />Leaderboard
+        </button>
+      </header>
+
+      <div className="pdg-m-detail-body">
+        <div className="pdg-m-detail-who">
+          <span className="pdg-m-detail-rank">{rank}</span>
+          <div>
+            <h1>{p.player}</h1>
+            <span>{p.team} · {p.games} {p.games === 1 ? 'game' : 'games'} · {p.totalShots} shots</span>
+          </div>
+        </div>
+
+        <section className="pdg-m-vs" aria-label="Score versus expected">
+          <div className="pdg-m-vs-nums">
+            <div><span>SCORE</span><b>{perGame ? score.toFixed(1) : score}</b></div>
+            <div><span>XSCORE</span><b className="is-muted">{xScore.toFixed(1)}</b></div>
+            <span className={`pdg-diff-chip is-big ${diff > 0.05 ? 'up' : diff < -0.05 ? 'down' : 'flat'}`}>{signed(diff)}</span>
+          </div>
+          <div className="pdg-m-bars" aria-hidden="true">
+            <div><i style={{ width: `${(score / max) * 100}%` }} /></div>
+            <div><i className="is-expected" style={{ width: `${(xScore / max) * 100}%` }} /></div>
+          </div>
+          <p>
+            {Math.abs(diff) < 0.05
+              ? 'Scoring exactly what the model expects from these shots'
+              : `Scoring ${Math.abs(diff).toFixed(1)} ${diff > 0 ? 'more' : 'less'} than the model expects from these shots`}
+          </p>
+        </section>
+
+        <Segmented options={[[false, 'Totals'], [true, 'Per game']]} value={perGame} onChange={setPerGame} className="is-full" />
+
+        <section className="pdg-m-tiles" aria-label="All stats">
+          {tiles.map(t => (
+            <div key={t.label} className="pdg-m-tile">
+              <span>{t.label}</span>
+              <b style={t.colour ? { color: t.colour } : undefined}>{t.value}</b>
+              <small>{t.sub}</small>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      <div className="pdg-m-detail-foot">
+        <Link
+          to="/team-trends"
+          state={{ teamName: p.team, playerName: p.player, userId, gameIds }}
+          className="pdg-m-primary"
+        >
+          View trends <Icon d="M5 12h14M13 6l6 6-6 6" size={18} />
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function PhoneFiltersSheet({
+  onClose, dataSource, onDataSource, canUseOwn,
+  datasetStructure, selectedDatasetName, setSelectedDatasetName,
+  games, selectedGameIds, onToggleGame, onSelectAll, onDeselectAll,
+  availableYears, selectedYear, setSelectedYear,
+  availableTeams, selectedTeam, setSelectedTeam,
+  shotType, setShotType, onReset, resultCount, loading,
+}) {
+  const [showAllGames, setShowAllGames] = useState(false);
+  const allSelected = games.length > 0 && games.every(g => selectedGameIds.includes(g.id));
+
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div className="pdg-m-overlay" onClick={onClose}>
+      <section className="pdg-m-sheet" role="dialog" aria-modal="true" aria-label="Filters" onClick={e => e.stopPropagation()}>
+        <div className="pdg-m-handle" />
+        <div className="pdg-m-sheet-head">
+          <h2>Filters</h2>
+          <button type="button" className="pdg-btn-text" onClick={onReset}>Reset</button>
+        </div>
+
+        <div className="pdg-m-sheet-body">
+          {canUseOwn && (
+            <Segmented
+              options={[['public', 'Public data'], ['own', 'My data']]}
+              value={dataSource}
+              onChange={onDataSource}
+              className="is-full"
+            />
+          )}
+
+          <label className="pdg-field">
+            <span className="pdg-field-label">Dataset</span>
+            <select value={selectedDatasetName} onChange={e => setSelectedDatasetName(e.target.value)}>
+              <option value="">Select a dataset…</option>
+              {datasetStructure.map(ds => (
+                <option key={ds.datasetName} value={ds.datasetName}>{ds.datasetName} ({ds.games.length} games)</option>
+              ))}
+            </select>
+          </label>
+
+          {games.length > 0 && (
+            <div className="pdg-field">
+              <div className="pdg-m-field-row">
+                <span className="pdg-field-label">Games · {selectedGameIds.length} of {games.length}</span>
+                <button type="button" className="pdg-btn-text" onClick={allSelected ? onDeselectAll : onSelectAll}>
+                  {allSelected ? 'Deselect all' : 'Select all'}
+                </button>
+              </div>
+              <GameList
+                games={games}
+                selectedGameIds={selectedGameIds}
+                onToggleGame={onToggleGame}
+                limit={showAllGames ? 0 : 3}
+              />
+              {games.length > 3 && (
+                <button type="button" className="pdg-m-more" onClick={() => setShowAllGames(s => !s)}>
+                  {showAllGames ? 'Show fewer games' : `Show all ${games.length} games`}
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="pdg-field">
+            <span className="pdg-field-label">Year</span>
+            <div className="pdg-m-chips">
+              {['All', ...availableYears.map(String)].map(y => (
+                <button key={y} type="button" className={selectedYear === y ? 'active' : ''} onClick={() => setSelectedYear(y)}>
+                  {y === 'All' ? 'All' : y}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="pdg-m-two">
+            <label className="pdg-field">
+              <span className="pdg-field-label">Team</span>
+              <select value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)}>
+                <option value="All">All teams</option>
+                {availableTeams.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </label>
+            <label className="pdg-field">
+              <span className="pdg-field-label">Shot type</span>
+              <select value={shotType} onChange={e => setShotType(e.target.value)}>
+                {SHOT_TYPES.map(([v, l]) => <option key={v} value={v}>{v === 'all' ? 'All shots' : l}</option>)}
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div className="pdg-m-sheet-foot">
+          <button type="button" className="pdg-m-primary" onClick={onClose}>
+            {loading ? 'Loading…' : `Show ${resultCount} ${resultCount === 1 ? 'player' : 'players'}`}
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/*******************************************
+ * MODALS (unchanged)
+ *******************************************/
 function CalibrationModal({ isOpen, onClose, stats, calibrationModel }) {
   if (!isOpen) return null;
   
@@ -647,10 +996,10 @@ function AdminPanel({ isOpen, onClose, datasets, currentConfig, onSave, userId, 
  * MAIN COMPONENT
  *******************************************/
 export default function PlayerDataGAA() {
-  const auth = getAuth();
-  const currentUser = auth.currentUser;
-  const isAdmin = currentUser && ADMIN_USERS.includes(currentUser.uid);
-  
+  const currentUser = useCurrentUser();
+  const isAdmin = !!currentUser && ADMIN_USERS.includes(currentUser.uid);
+  const isPhone = useIsPhone();
+
   const { config: publicConfig, loading: configLoading, setConfig: setPublicConfig } = useFetchPublicConfig();
   const { calibrationModel } = useCalibrationModel();
   const [dataSource, setDataSource] = useState('public');
@@ -661,7 +1010,19 @@ export default function PlayerDataGAA() {
   const [shotType, setShotType] = useState('all');
   const [showAdmin, setShowAdmin] = useState(false);
   const [showCalibration, setShowCalibration] = useState(false);
-  
+
+  // Leaderboard view state (shared by the laptop table and the phone cards)
+  const [sortKey, setSortKey] = useState('score');
+  const [sortDir, setSortDir] = useState('desc');
+  const [search, setSearch] = useState('');
+  const [perGame, setPerGame] = useState(false);
+  const [columnsMode, setColumnsMode] = useState('key'); // 'key' | 'all'
+
+  // Phone-only state
+  const [showFilters, setShowFilters] = useState(false);
+  const [openPlayerKey, setOpenPlayerKey] = useState(null);
+  const [visibleCount, setVisibleCount] = useState(30);
+
   // Determine active user ID based on data source
   const activeUserId = useMemo(() => {
     if (dataSource === 'own' && currentUser) return currentUser.uid;
@@ -670,20 +1031,17 @@ export default function PlayerDataGAA() {
 
   const { datasetStructure, loading: structureLoading } = useFetchDatasetStructure(activeUserId);
   const currentDataset = useMemo(() => datasetStructure.find(d => d.datasetName === selectedDatasetName), [datasetStructure, selectedDatasetName]);
-  const gamesInDataset = currentDataset?.games || [];
+  const gamesInDataset = useMemo(() => currentDataset?.games || [], [currentDataset]);
   const { combinedData, loading: dataLoading } = useFetchMultipleGames(activeUserId, selectedGameIds);
 
   // Auto-select default dataset: AllIreland2025 or public config or first available
   useEffect(() => {
     if (datasetStructure.length > 0 && !selectedDatasetName) {
-      // Priority 1: Try AllIreland2025
       const defaultDs = datasetStructure.find(d => d.datasetName === DEFAULT_DATASET);
       if (defaultDs) {
         setSelectedDatasetName(DEFAULT_DATASET);
         return;
       }
-      
-      // Priority 2: Try public config dataset
       if (dataSource === 'public' && publicConfig?.datasetName) {
         const configDs = datasetStructure.find(d => d.datasetName === publicConfig.datasetName);
         if (configDs) {
@@ -691,20 +1049,39 @@ export default function PlayerDataGAA() {
           return;
         }
       }
-      
-      // Priority 3: First available dataset
       setSelectedDatasetName(datasetStructure[0].datasetName);
     }
   }, [datasetStructure, selectedDatasetName, dataSource, publicConfig]);
 
   // Auto-select all games when dataset changes
-  useEffect(() => { 
-    currentDataset ? setSelectedGameIds(currentDataset.games.map(g => g.id)) : setSelectedGameIds([]); 
+  useEffect(() => {
+    currentDataset ? setSelectedGameIds(currentDataset.games.map(g => g.id)) : setSelectedGameIds([]);
   }, [currentDataset]);
+
+  // Switching between public data and my data starts from that source's default dataset
+  const handleDataSource = useCallback((src) => {
+    if (src === dataSource) return;
+    setDataSource(src);
+    setSelectedDatasetName('');
+    setSelectedTeam('All');
+  }, [dataSource]);
 
   const handleToggleGame = useCallback(id => setSelectedGameIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]), []);
   const handleSelectAll = useCallback(() => currentDataset && setSelectedGameIds(currentDataset.games.map(g => g.id)), [currentDataset]);
   const handleDeselectAll = useCallback(() => setSelectedGameIds([]), []);
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedYear('All');
+    setSelectedTeam('All');
+    setShotType('all');
+    setSearch('');
+    if (currentDataset) setSelectedGameIds(currentDataset.games.map(g => g.id));
+  }, [currentDataset]);
+
+  const handleSort = useCallback((key) => {
+    if (sortKey === key) setSortDir(d => (d === 'desc' ? 'asc' : 'desc'));
+    else { setSortKey(key); setSortDir(key === 'player' ? 'asc' : 'desc'); }
+  }, [sortKey]);
 
   const formattedLeaderboard = useMemo(() => {
     if (!combinedData || combinedData.length === 0) return [];
@@ -793,8 +1170,14 @@ export default function PlayerDataGAA() {
     });
   }, [combinedData, selectedYear, selectedTeam, shotType, calibrationModel]);
 
+  const rows = useMemo(
+    () => filterAndSort(formattedLeaderboard, { search, sortKey, sortDir, perGame }),
+    [formattedLeaderboard, search, sortKey, sortDir, perGame]
+  );
 
- 
+  // Phone: start the list from the top whenever what's shown changes
+  useEffect(() => { setVisibleCount(30); }, [formattedLeaderboard, search, sortKey, sortDir, perGame]);
+
   const availableYears = useMemo(() => { const years = new Set(); combinedData.forEach(s => { if (s.matchDate) years.add(new Date(s.matchDate).getFullYear()); }); return Array.from(years).sort((a, b) => b - a); }, [combinedData]);
   const availableTeams = useMemo(() => { const teams = new Set(); combinedData.forEach(s => { if (s.team) teams.add(s.team); }); return Array.from(teams).sort(); }, [combinedData]);
 
@@ -803,96 +1186,294 @@ export default function PlayerDataGAA() {
     const shots = formattedLeaderboard.reduce((s, p) => s + p.totalShots, 0);
     const points = formattedLeaderboard.reduce((s, p) => s + p.points, 0);
     const goals = formattedLeaderboard.reduce((s, p) => s + p.goals, 0);
+    const scored = formattedLeaderboard.reduce((s, p) => s + p.scored, 0);
     const totalXP = formattedLeaderboard.reduce((s, p) => s + (p.xPoints || 0), 0);
     const totalXG = formattedLeaderboard.reduce((s, p) => s + (p.xGoals || 0), 0);
-    const avgAcc = players ? formattedLeaderboard.reduce((s, p) => s + p.accuracy, 0) / players : 0;
-    
+    const score = goals * 3 + points;
+    const xScore = totalXP + totalXG * 3;
+
+    // Overall accuracy: scores ÷ shots across everyone (no longer an average of player averages)
+    const accuracy = shots ? (scored / shots) * 100 : 0;
+
     // Calibration metrics
     const xpDiff = points - totalXP;
     const xgDiff = goals - totalXG;
     const xpCalibration = totalXP > 0 ? (points / totalXP * 100) : 0; // 100% = perfectly calibrated
     const xgCalibration = totalXG > 0 ? (goals / totalXG * 100) : 0;
-    
-    return { players, shots, points, goals, totalXP, totalXG, avgAcc, xpDiff, xgDiff, xpCalibration, xgCalibration };
+
+    return {
+      players, shots, points, goals, scored, score, xScore, accuracy,
+      totalXP, totalXG, xpDiff, xgDiff, xpCalibration, xgCalibration,
+    };
   }, [formattedLeaderboard]);
 
-    if (configLoading || structureLoading) return <div className="pdg-page"><LoadingSpinner message="Loading..." /></div>;
+  const toneFor = (n) => (n > 0.05 ? 'up' : n < -0.05 ? 'down' : '');
 
+  const statCards = [
+    { label: 'Shots', value: formatInt(stats.shots), sub: `${stats.players} players · ${selectedGameIds.length} ${selectedGameIds.length === 1 ? 'game' : 'games'}` },
+    { label: 'Score', value: formatInt(stats.score), sub: `${signed(stats.score - stats.xScore)} vs xScore ${formatDec(stats.xScore)}`, subTone: toneFor(stats.score - stats.xScore) },
+    { label: 'Points', value: formatInt(stats.points), sub: `${signed(stats.xpDiff)} vs xP ${formatDec(stats.totalXP)}`, subTone: toneFor(stats.xpDiff) },
+    { label: 'Goals', value: formatInt(stats.goals), sub: `${signed(stats.xgDiff)} vs xG ${formatDec(stats.totalXG)}`, subTone: toneFor(stats.xgDiff) },
+    { label: 'Accuracy', value: `${stats.accuracy.toFixed(0)}%`, sub: `${formatInt(stats.scored)} scores from ${formatInt(stats.shots)} shots` },
+  ];
+
+  const shotTypeLabel = (SHOT_TYPES.find(([v]) => v === shotType) || SHOT_TYPES[0])[1];
+  const activeFilterCount =
+    (selectedYear !== 'All' ? 1 : 0) +
+    (selectedTeam !== 'All' ? 1 : 0) +
+    (shotType !== 'all' ? 1 : 0) +
+    (gamesInDataset.length && selectedGameIds.length !== gamesInDataset.length ? 1 : 0);
+
+  const hasResults = !dataLoading && selectedGameIds.length > 0 && formattedLeaderboard.length > 0;
+
+  const renderEmptyStates = () => (
+    <>
+      {dataLoading && <LoadingSpinner message="Loading player data..." />}
+      {!dataLoading && !selectedDatasetName && <EmptyState title="No Dataset Selected" message="Choose a dataset to begin" />}
+      {!dataLoading && selectedDatasetName && selectedGameIds.length === 0 && <EmptyState title="No Games Selected" message="Select games to view player stats" />}
+      {!dataLoading && selectedGameIds.length > 0 && formattedLeaderboard.length === 0 && combinedData.length > 0 && (
+        <EmptyState title="No Shots Match" message="Try clearing some filters" />
+      )}
+    </>
+  );
+
+  const modals = (
+    <>
+      <CalibrationModal isOpen={showCalibration} onClose={() => setShowCalibration(false)} stats={stats} calibrationModel={calibrationModel} />
+      {isAdmin && (
+        <AdminPanel isOpen={showAdmin} onClose={() => setShowAdmin(false)} datasets={datasetStructure} currentConfig={publicConfig} onSave={setPublicConfig} userId={currentUser?.uid} activeUserId={activeUserId} />
+      )}
+    </>
+  );
+
+  if (configLoading || structureLoading) return <div className="pdg-page"><LoadingSpinner message="Loading..." /></div>;
+
+  /* ---------------------------- PHONE ---------------------------- */
+  if (isPhone) {
+    const openIndex = openPlayerKey ? rows.findIndex(p => `${p.team}__${p.player}` === openPlayerKey) : -1;
+    const openPlayer = openIndex >= 0 ? rows[openIndex] : null;
+
+    return (
+      <div className="pdg-page pdg-m">
+        <header className="pdg-m-header">
+          <h1>Player Analytics</h1>
+          <button type="button" className="pdg-m-icon" aria-label="Model accuracy" onClick={() => setShowCalibration(true)}>
+            <Icon d={PULSE} size={18} />
+          </button>
+          {isAdmin && (
+            <button type="button" className="pdg-m-icon" aria-label="Admin settings" onClick={() => setShowAdmin(true)}>
+              <Icon d={GEAR} size={18}><circle cx="12" cy="12" r="3" /></Icon>
+            </button>
+          )}
+        </header>
+
+        <button type="button" className="pdg-m-filterbar" onClick={() => setShowFilters(true)}>
+          <Icon d="M4 6h16M7 12h10M10 18h4" size={18} />
+          <span className="pdg-m-filterbar-text">
+            <strong>{selectedDatasetName || 'Choose a dataset'} · {selectedGameIds.length} {selectedGameIds.length === 1 ? 'game' : 'games'}</strong>
+            <span>
+              {dataSource === 'public' ? 'Public data' : 'My data'} · {selectedYear === 'All' ? 'All years' : selectedYear} · {selectedTeam === 'All' ? 'All teams' : selectedTeam} · {shotType === 'all' ? 'All shots' : shotTypeLabel}
+            </span>
+          </span>
+          <span className="pdg-m-filterbar-badge">Filters{activeFilterCount ? ` · ${activeFilterCount}` : ''}</span>
+        </button>
+
+        {renderEmptyStates()}
+
+        {hasResults && (
+          <>
+            <section className="pdg-m-stats">
+              <StatCard label="Score" value={formatInt(stats.score)} sub={`${signed(stats.score - stats.xScore)} vs xScore`} subTone={toneFor(stats.score - stats.xScore)} />
+              <StatCard label="Shots" value={formatInt(stats.shots)} sub={`${stats.players} players`} />
+              <StatCard label="Goals" value={formatInt(stats.goals)} sub={`${signed(stats.xgDiff)} vs xG`} subTone={toneFor(stats.xgDiff)} />
+              <StatCard label="Accuracy" value={`${stats.accuracy.toFixed(0)}%`} sub={`${formatInt(stats.scored)} scores`} />
+            </section>
+
+            <div className="pdg-m-controls">
+              <Segmented options={[[false, 'Totals'], [true, 'Per game']]} value={perGame} onChange={setPerGame} className="is-grow" />
+              <label className="pdg-m-sort">
+                <span className="pdg-visually-hidden">Sort by</span>
+                <select value={sortKey} onChange={e => { const k = e.target.value; setSortKey(k); setSortDir(k === 'player' ? 'asc' : 'desc'); }}>
+                  {PHONE_SORTS.map(s => <option key={s.key} value={s.key}>Sort: {s.label}</option>)}
+                </select>
+              </label>
+              <button
+                type="button"
+                className="pdg-m-icon"
+                aria-label={sortDir === 'desc' ? 'Sorted high to low, tap to reverse' : 'Sorted low to high, tap to reverse'}
+                onClick={() => setSortDir(d => (d === 'desc' ? 'asc' : 'desc'))}
+              >
+                <Icon d={sortDir === 'desc' ? 'M12 5v14M6 13l6 6 6-6' : 'M12 19V5M6 11l6-6 6 6'} size={16} />
+              </button>
+            </div>
+
+            <input
+              className="pdg-m-search"
+              type="search"
+              aria-label="Search players"
+              placeholder={`Search ${formattedLeaderboard.length} players…`}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+
+            <section className="pdg-m-list" aria-label="Leaderboard">
+              {rows.slice(0, visibleCount).map((p, i) => (
+                <PhonePlayerCard
+                  key={`${p.team}__${p.player}`}
+                  p={p}
+                  rank={i + 1}
+                  perGame={perGame}
+                  onOpen={() => setOpenPlayerKey(`${p.team}__${p.player}`)}
+                />
+              ))}
+              {rows.length === 0 && <div className="pdg-table-empty">No players match “{search}”</div>}
+              {rows.length > visibleCount && (
+                <button type="button" className="pdg-m-more" onClick={() => setVisibleCount(c => c + 30)}>
+                  Show more ({rows.length - visibleCount} left)
+                </button>
+              )}
+            </section>
+          </>
+        )}
+
+        {showFilters && (
+          <PhoneFiltersSheet
+            onClose={() => setShowFilters(false)}
+            dataSource={dataSource}
+            onDataSource={handleDataSource}
+            canUseOwn={!!currentUser}
+            datasetStructure={datasetStructure}
+            selectedDatasetName={selectedDatasetName}
+            setSelectedDatasetName={setSelectedDatasetName}
+            games={gamesInDataset}
+            selectedGameIds={selectedGameIds}
+            onToggleGame={handleToggleGame}
+            onSelectAll={handleSelectAll}
+            onDeselectAll={handleDeselectAll}
+            availableYears={availableYears}
+            selectedYear={selectedYear}
+            setSelectedYear={setSelectedYear}
+            availableTeams={availableTeams}
+            selectedTeam={selectedTeam}
+            setSelectedTeam={setSelectedTeam}
+            shotType={shotType}
+            setShotType={setShotType}
+            onReset={handleResetFilters}
+            resultCount={formattedLeaderboard.length}
+            loading={dataLoading}
+          />
+        )}
+
+        {openPlayer && (
+          <PhonePlayerDetail
+            p={openPlayer}
+            rank={openIndex + 1}
+            perGame={perGame}
+            setPerGame={setPerGame}
+            onClose={() => setOpenPlayerKey(null)}
+            userId={activeUserId}
+            gameIds={selectedGameIds}
+          />
+        )}
+
+        {modals}
+      </div>
+    );
+  }
+
+  /* ---------------------------- LAPTOP ---------------------------- */
   return (
     <div className="pdg-page">
       <header className="pdg-header">
         <div><h1>Player Analytics</h1><p>GAA Performance Dashboard</p></div>
         <div className="pdg-header-buttons">
           <button className="pdg-admin-btn" onClick={() => setShowCalibration(true)}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
-            </svg>
+            <Icon d={PULSE} />
             Model Accuracy
           </button>
-          <button className="pdg-admin-btn" onClick={() => setShowAdmin(true)}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-            </svg>
-            Settings
-          </button>
+          {isAdmin && (
+            <button className="pdg-admin-btn is-icon" aria-label="Admin settings" onClick={() => setShowAdmin(true)}>
+              <Icon d={GEAR}><circle cx="12" cy="12" r="3" /></Icon>
+            </button>
+          )}
         </div>
       </header>
 
-      <section className="pdg-controls">
-        <div className="pdg-toggle-group">
-          <button className={`pdg-toggle ${dataSource === 'public' ? 'active' : ''}`} onClick={() => setDataSource('public')}>Public Data</button>
-          {currentUser && <button className={`pdg-toggle ${dataSource === 'own' ? 'active' : ''}`} onClick={() => setDataSource('own')}>My Data</button>}
-        </div>
-        <div className="pdg-select-group">
-          <label>Dataset</label>
+      <section className="pdg-filterbar" aria-label="Filters">
+        {currentUser && (
+          <Segmented options={[['public', 'Public data'], ['own', 'My data']]} value={dataSource} onChange={handleDataSource} />
+        )}
+
+        <label className="pdg-field pdg-field-dataset">
+          <span className="pdg-field-label">Dataset</span>
           <select value={selectedDatasetName} onChange={e => setSelectedDatasetName(e.target.value)}>
-            <option value="">Select a dataset...</option>
+            <option value="">Select a dataset…</option>
             {datasetStructure.map(ds => <option key={ds.datasetName} value={ds.datasetName}>{ds.datasetName} ({ds.games.length} games)</option>)}
           </select>
+        </label>
+
+        {selectedDatasetName && gamesInDataset.length > 0 && (
+          <GamesDropdown
+            games={gamesInDataset}
+            selectedGameIds={selectedGameIds}
+            onToggleGame={handleToggleGame}
+            onSelectAll={handleSelectAll}
+            onDeselectAll={handleDeselectAll}
+          />
+        )}
+
+        <label className="pdg-field">
+          <span className="pdg-field-label">Year</span>
+          <select value={selectedYear} onChange={e => setSelectedYear(e.target.value)}>
+            <option value="All">All years</option>
+            {availableYears.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
+        </label>
+
+        <label className="pdg-field">
+          <span className="pdg-field-label">Team</span>
+          <select value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)}>
+            <option value="All">All teams</option>
+            {availableTeams.map(t => <option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+
+        <div className="pdg-field">
+          <span className="pdg-field-label">Shot type</span>
+          <Segmented options={SHOT_TYPES} value={shotType} onChange={setShotType} className="is-small" />
         </div>
+
+        <div className="pdg-filterbar-spacer" />
+        <button type="button" className="pdg-btn-text" onClick={handleResetFilters}>Reset filters</button>
       </section>
 
-      {selectedDatasetName && gamesInDataset.length > 0 && <GameSelector games={gamesInDataset} selectedGameIds={selectedGameIds} onToggleGame={handleToggleGame} onSelectAll={handleSelectAll} onDeselectAll={handleDeselectAll} />}
+      {renderEmptyStates()}
 
-      {selectedGameIds.length > 0 && (
-        <section className="pdg-filters">
-          <div className="pdg-select-group"><label>Year</label><select value={selectedYear} onChange={e => setSelectedYear(e.target.value)}><option value="All">All Years</option>{availableYears.map(y => <option key={y} value={y}>{y}</option>)}</select></div>
-          <div className="pdg-select-group"><label>Team</label><select value={selectedTeam} onChange={e => setSelectedTeam(e.target.value)}><option value="All">All Teams</option>{availableTeams.map(t => <option key={t} value={t}>{t}</option>)}</select></div>
-          <div className="pdg-select-group">
-            <label>Shot Type</label>
-            <div className="pdg-toggle-group">
-              {[['all', 'All'], ['play', 'From Play'], ['placed', 'Placed Balls']].map(([v, l]) => (
-                <button key={v} className={`pdg-toggle ${shotType === v ? 'active' : ''}`} onClick={() => setShotType(v)}>
-                  {l}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
-
-      {dataLoading && <LoadingSpinner message="Loading player data..." />}
-      {!dataLoading && !selectedDatasetName && <EmptyState title="No Dataset Selected" message="Choose a dataset above to begin" />}
-      {!dataLoading && selectedDatasetName && selectedGameIds.length === 0 && <EmptyState title="No Games Selected" message="Select games to view player stats" />}
-
-      {!dataLoading && selectedGameIds.length > 0 && formattedLeaderboard.length > 0 && (
+      {hasResults && (
         <>
           <section className="pdg-stats-row">
-            <StatCard label="Players" value={stats.players} />
-            <StatCard label="Shots" value={stats.shots} />
-            <StatCard label="Points" value={stats.points} />
-            <StatCard label="Goals" value={stats.goals} />
-            <StatCard label="Avg Accuracy" value={`${stats.avgAcc.toFixed(1)}%`} />
+            {statCards.map(c => <StatCard key={c.label} {...c} />)}
           </section>
 
-          
-
-          <MainLeaderboard data={formattedLeaderboard} userId={activeUserId} gameIds={selectedGameIds} />
+          <MainLeaderboard
+            rows={rows}
+            totalPlayers={formattedLeaderboard.length}
+            userId={activeUserId}
+            gameIds={selectedGameIds}
+            perGame={perGame}
+            setPerGame={setPerGame}
+            columnsMode={columnsMode}
+            setColumnsMode={setColumnsMode}
+            search={search}
+            setSearch={setSearch}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={handleSort}
+          />
         </>
       )}
 
-      <CalibrationModal isOpen={showCalibration} onClose={() => setShowCalibration(false)} stats={stats} calibrationModel={calibrationModel} />
-      <AdminPanel isOpen={showAdmin} onClose={() => setShowAdmin(false)} datasets={datasetStructure} currentConfig={publicConfig} onSave={setPublicConfig} userId={currentUser?.uid} activeUserId={activeUserId} />
+      {modals}
     </div>
   );
 }

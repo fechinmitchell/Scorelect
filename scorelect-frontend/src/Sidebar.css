@@ -1,361 +1,269 @@
-/* Sidebar Styles */
-.sidebar {
-  width: 200px; /* Reduced from 230px */
-  background-color: #5e2e8f;
-  color: white;
+/* =====================================================================
+   Sidebar.css
+   Laptop: 60px icon rail on the left, full menu slides out over the page.
+   Phone:  menu button top-left, full menu slides out over the page.
+
+   Every rule is scoped to .sb-* classes. (The old file styled every
+   <nav> and <ul> in the whole app, which could break other pages.)
+   ===================================================================== */
+
+:root {
+  --sb-rail: 60px;          /* keep in step with RAIL_WIDTH in Sidebar.js */
+  --sb-panel: 280px;
+  --sb-bg: #13131f;         /* menu background; set to #5e2e8f for the old purple */
+  --sb-bg-raised: #252542;
+  --sb-active-bg: #2d2050;
+  --sb-active-fg: #c4b5fd;
+  --sb-text: #e4e4ea;
+  --sb-muted: #a1a1aa;
+  --sb-border: rgba(139, 92, 246, 0.25);
+}
+
+/* Pages make room for the rail in App.css: .app { margin-left: var(--sidebar-width) }.
+   Sidebar.js sets --sidebar-width to 60px on a laptop and 0px on a phone. */
+
+/* ---------- Laptop rail ---------- */
+.sb-rail {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--sb-rail);
+  z-index: 980;
+  box-sizing: border-box;
+  padding: 12px 0;
+  background: var(--sb-bg);
+  border-right: 1px solid var(--sb-border);
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 12px; /* Reduced from 15px */
-  transition: width 0.3s ease;
-  height: 100vh;
+  gap: 8px;
   overflow-y: auto;
   overflow-x: hidden;
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 1000;
 }
 
-/* Add scrollbar styling for sidebar */
-.sidebar::-webkit-scrollbar {
-  width: 4px; /* Thinner scrollbar */
-}
-
-.sidebar::-webkit-scrollbar-track {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.sidebar::-webkit-scrollbar-thumb {
-  background-color: rgba(255, 255, 255, 0.3);
-  border-radius: 3px;
-}
-
-.sidebar::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(255, 255, 255, 0.5);
-}
-
-.sidebar.collapsed {
-  width: 50px; /* Reduced from 60px */
-  align-items: center;
-}
-
-.sidebar .user-info {
-  margin-bottom: 12px;
-  text-align: center;
-  flex-shrink: 0;
-}
-
-.logo {
-  width: 85%; /* Slightly smaller */
-  margin-bottom: 12px;
-  max-width: 150px; /* Reduced from 180px */
-}
-
-.sidebar.collapsed .logo {
-  display: none;
-}
-
-nav {
-  flex: 1;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-nav ul {
-  list-style-type: none;
-  padding: 0;
-  width: 100%;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-nav ul li {
-  margin: 6px 0; /* Reduced from 8px */
-  width: 100%;
-}
-
-nav ul li.separator {
-  margin: 12px 0 6px;
-  padding-left: 12px;
-  font-size: 0.8rem; /* Slightly smaller */
-  text-transform: uppercase;
-  color: #ccc;
-}
-
-nav ul li button,
-nav ul li label {
-  width: 100%;
-  background-color: transparent;
-  color: white;
+.sb-rail-toggle,
+.sb-rail-btn {
+  width: 44px;
+  height: 44px;
   border: none;
-  padding: 7px 10px; /* Reduced padding */
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
-  font-size: 0.9rem; /* Slightly smaller */
+  font-size: 18px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sb-rail-toggle {
+  margin-bottom: 8px;
+  background: var(--sb-bg-raised);
+  color: #fff;
+}
+.sb-rail-toggle:hover { background: #34345a; }
+
+.sb-rail-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.sb-rail-btn {
+  background: transparent;
+  color: var(--sb-muted);
+}
+.sb-rail-btn:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
+.sb-rail-btn.is-active { background: var(--sb-active-bg); color: var(--sb-active-fg); }
+.sb-rail-btn:disabled { opacity: 0.6; cursor: progress; }
+
+.sb-rail-sep {
+  width: 28px;
+  height: 1px;
+  margin: 6px 0;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+/* ---------- Phone menu button ---------- */
+.sb-fab {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: 12px;
+  z-index: 890; /* below page sheets and pop-ups, above page content */
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  border: 1px solid var(--sb-border);
+  background: rgba(26, 26, 46, 0.92);
+  color: #fff;
+  font-size: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ---------- Full menu (both) ---------- */
+.sb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1190;
+  background: rgba(5, 5, 12, 0.6);
+  animation: sb-fade 0.18s ease-out;
+}
+@keyframes sb-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.sb-panel {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: var(--sb-panel);
+  max-width: 85vw;
+  z-index: 1200;
+  box-sizing: border-box;
+  padding: 14px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+  background: var(--sb-bg);
+  border-right: 1px solid var(--sb-border);
+  box-shadow: 16px 0 48px rgba(0, 0, 0, 0.5);
+  color: var(--sb-text);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+
+  /* closed: off-screen and out of the tab order */
+  transform: translateX(-102%);
+  visibility: hidden;
+  transition: transform 0.22s ease, visibility 0s linear 0.22s;
+}
+
+.sb-panel.is-open {
+  transform: translateX(0);
+  visibility: visible;
+  transition: transform 0.22s ease, visibility 0s;
+}
+
+.sb-panel.is-phone { width: 300px; }
+
+.sb-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 0 6px 4px;
+}
+
+.sb-logo {
+  flex: 1;
+  min-width: 0;
+  max-width: 160px;
+  max-height: 44px;
+  object-fit: contain;
+  object-position: left center;
+  cursor: pointer;
+}
+
+.sb-close {
+  flex: 0 0 auto;
+  margin-left: auto;
+  width: 44px;
+  height: 44px;
+  border: none;
+  border-radius: 12px;
+  background: var(--sb-bg-raised);
+  color: #fff;
+  font-size: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.sb-sport {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 4px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--sb-muted);
+}
+.sb-sport select {
+  height: 42px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--sb-border);
+  background: var(--sb-bg-raised);
+  color: #fff;
+  font-size: 15px;
+  font-family: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.sb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-sep {
+  margin: 12px 0 4px;
+  padding-left: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sb-muted);
+}
+
+.sb-item {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--sb-text);
+  font-size: 15px;
+  font-weight: 600;
+  font-family: inherit;
   text-align: left;
   display: flex;
   align-items: center;
+  gap: 14px;
+  cursor: pointer;
   white-space: nowrap;
 }
+.sb-item:hover { background: rgba(255, 255, 255, 0.07); }
+.sb-item.is-active { background: var(--sb-active-bg); color: var(--sb-active-fg); }
+.sb-item.is-busy { opacity: 0.7; cursor: progress; }
 
-nav ul li button .icon,
-nav ul li label .icon {
-  margin-right: 8px;
-  font-size: 1rem; /* Slightly smaller */
-  flex-shrink: 0;
+.sb-item-icon {
+  width: 22px;
+  display: inline-flex;
+  justify-content: center;
+  font-size: 17px;
 }
 
-.sidebar.collapsed nav ul li button .icon,
-.sidebar.collapsed nav ul li label .icon {
-  margin-right: 0;
-}
+/* Bigger touch targets in the phone menu */
+.sb-panel.is-phone .sb-item { min-height: 54px; font-size: 17px; }
+.sb-panel.is-phone .sb-item-icon { font-size: 19px; }
+.sb-panel.is-phone .sb-sport select { height: 48px; font-size: 16px; }
+.sb-panel.is-phone .sb-close { width: 48px; height: 48px; font-size: 18px; }
 
-.sidebar.collapsed nav ul li button,
-.sidebar.collapsed nav ul li label {
-  justify-content: center; /* Center icon when collapsed */
-}
-
-nav ul li button:hover,
-nav ul li label:hover {
-  background-color: rgba(255, 255, 255, 0.1);
-  border-radius: 5px;
-}
-
-.toggle-button {
-  background: none;
-  border: none;
-  color: white;
-  font-size: 1.2rem; /* Smaller */
-  cursor: pointer;
-  align-self: flex-end;
-  margin-bottom: 12px;
-  flex-shrink: 0;
-}
-
-.toggle-button:focus {
-  outline: none;
-}
-
-/* Sport Selection Styles */
-.sport-select-label {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  width: 100%;
-}
-
-.select-sport-text {
-  font-size: 0.9rem;
-  margin-bottom: 4px;
-}
-
-.sport-select-label select {
-  width: 100%;
-  background-color: #501387;
-  border: none;
-  color: white;
-  padding: 4px 6px;
-  border-radius: 5px;
-  font-size: 0.85rem; /* Smaller */
-  margin-bottom: 5px;
-  min-height: 28px;
-}
-
-.sidebar.collapsed .sport-select-label select,
-.sidebar.collapsed .select-sport-text {
-  display: none;
-}
-
-.profile-button {
-  position: relative;
-  overflow: hidden;
-  background-color: transparent;
-  color: white;
-  padding: 7px 10px;
-  font-size: 0.9rem;
-  border: none;
-  cursor: pointer;
-  transition: background-color 0.3s ease;
-  display: flex;
-  align-items: center;
-}
-
-.profile-button.loading {
-  pointer-events: none;
-  color: #fff;
-}
-
-.profile-button.loading::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-  width: 100%;
-  background-color: rgba(0, 0, 0, 0.1);
-}
-
-/* Responsive for different screen heights */
-@media (max-height: 700px) {
-  .sidebar {
-    padding: 8px;
-  }
-  
-  nav ul li {
-    margin: 4px 0;
-  }
-  
-  nav ul li.separator {
-    margin: 8px 0 4px;
-    font-size: 0.75rem;
-  }
-  
-  nav ul li button,
-  nav ul li label {
-    padding: 5px 8px;
-    font-size: 0.85rem;
-  }
-  
-  .logo {
-    max-width: 130px;
-    margin-bottom: 8px;
-  }
-}
-
-/* Very small height screens */
-@media (max-height: 500px) {
-  nav ul li {
-    margin: 2px 0;
-  }
-  
-  nav ul li button,
-  nav ul li label {
-    padding: 4px 6px;
-    font-size: 0.8rem;
-  }
-  
-  nav ul li button .icon,
-  nav ul li label .icon {
-    font-size: 0.9rem;
-  }
-  
-  .logo {
-    max-width: 100px;
-    margin-bottom: 6px;
-  }
-}
-
-/* Existing media query for width */
-@media (max-width: 768px) {
-  .sidebar {
-    width: 50px;
-  }
-
-  .sidebar.collapsed {
-    width: 50px;
-  }
-
-  .toggle-button {
-    display: block;
-  }
-}
-
-/* Mobile portrait mode - horizontal bottom bar */
-@media only screen and (max-width: 768px) and (orientation: portrait) {
-  .sidebar {
-    width: 100%;
-    height: 60px;
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    top: auto;
-    flex-direction: row;
-    align-items: center;
-    padding: 0;
-    overflow-y: hidden;
-    overflow-x: auto;
-  }
-
-  .sidebar.collapsed {
-    width: 100%;
-    height: 60px;
-  }
-
-  .toggle-button {
-    display: none;
-  }
-
-  .sidebar .user-info {
-    display: none;
-  }
-
-  nav {
-    width: 100%;
-    height: 100%;
-  }
-
-  nav ul {
-    display: flex;
-    flex-direction: row;
-    justify-content: space-around;
-    align-items: center;
-    width: 100%;
-    padding: 0 10px;
-    margin: 0;
-    height: 100%;
-  }
-
-  nav ul li {
-    margin: 0;
-    width: auto;
-    flex: 1;
-    max-width: 80px;
-  }
-
-  nav ul li.separator {
-    display: none;
-  }
-
-  nav ul li button,
-  nav ul li label {
-    padding: 5px;
-    background-color: transparent;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    font-size: 0.7rem;
-    color: white;
-    width: 100%;
-    height: 100%;
-  }
-
-  nav ul li button .icon,
-  nav ul li label .icon {
-    margin: 0 0 2px 0;
-    font-size: 1.2rem;
-  }
-
-  .sport-select-label {
-    display: none;
-  }
-
-  .profile-button {
-    padding: 5px;
-  }
-  
-  /* Hide text on very small screens */
-  @media (max-width: 400px) {
-    nav ul li button,
-    nav ul li label {
-      font-size: 0;
-    }
-    
-    nav ul li button .icon,
-    nav ul li label .icon {
-      font-size: 1.4rem;
-      margin: 0;
-    }
-  }
-}
+/* Leave space for the phone menu button in page headers that sit at the top */
+body.sb-is-phone .pdg-m-header { padding-left: 56px; min-height: 48px; }
+body.sb-is-phone .pg-m-header { padding-left: 66px; }

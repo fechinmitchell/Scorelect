@@ -5,17 +5,15 @@ body {
   color: white;
 }
 
+/* The sidebar is a 60px icon rail on a laptop and hidden on a phone.
+   Sidebar.js sets --sidebar-width to match (60px or 0px). The full menu
+   slides out OVER the page, so the page never needs to move for it. */
 .app {
   display: flex;
   flex-direction: column;
   height: 100vh;
   background-color: #0F0A1B; /* Dark background for the app */
-  margin-left: 200px; /* Add this - same as sidebar width */
-  transition: margin-left 0.3s ease; /* Add smooth transition */
-}
-
-.app.sidebar-collapsed { /* Add this new rule */
-  margin-left: 50px; /* Same as collapsed sidebar width */
+  margin-left: var(--sidebar-width, 60px);
 }
 
 .main-container {
@@ -29,6 +27,7 @@ body {
   padding: 1rem;
   overflow: auto;
   width: 100%; /* Add this to ensure full width */
+  min-width: 0;
 }
 
 .pitch-container {
@@ -41,14 +40,6 @@ body {
 }
 
 @media (max-width: 768px) {
-  .app {
-    margin-left: 50px; /* Collapsed sidebar width on tablets */
-  }
-  
-  .app.sidebar-collapsed {
-    margin-left: 50px;
-  }
-
   .main-container {
     flex-direction: column;
     overflow: auto;
@@ -56,18 +47,6 @@ body {
 
   .content-area {
     padding: 0.5rem;
-  }
-}
-
-/* Mobile portrait mode - adjust for bottom bar */
-@media only screen and (max-width: 768px) and (orientation: portrait) {
-  .app {
-    margin-left: 0; /* No left margin on mobile */
-    margin-bottom: 60px; /* Space for bottom navigation bar */
-  }
-  
-  .app.sidebar-collapsed {
-    margin-left: 0;
   }
 }
 

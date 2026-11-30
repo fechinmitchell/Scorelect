@@ -1,5 +1,7 @@
 // Sidebar.js
-import React, { useState, useEffect } from 'react';
+// Laptop: a slim icon rail that is always visible; the full menu slides out over the page.
+// Phone:  no rail at all; a menu button opens the same menu over the page.
+import React, { useState, useEffect, useCallback } from 'react';
 import PropTypes from 'prop-types';
 import './Sidebar.css';
 import logo from './assests/logo/scorelectlogo-grey.jpeg';
@@ -18,17 +20,29 @@ import {
   FaSignInAlt,
   FaUserCircle,
   FaChevronLeft,
-  FaChevronRight,
   FaChartLine,
-  FaUsers
+  FaBars,
+  FaTimes,
 } from 'react-icons/fa';
 import { doc, getDoc } from 'firebase/firestore';
 import { firestore } from './firebase';
 
 const API_URL = process.env.REACT_APP_API_URL;
+const RAIL_WIDTH = 60; // px, keep in step with --sb-rail in Sidebar.css
+
+// Phone: narrow screen, or a touch device whose short side is phone-sized
+// (covers phones in landscape and browsers that report a desktop width)
+function isPhoneScreen() {
+  if (typeof window === 'undefined') return false;
+  if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) return true;
+  const shortSide = Math.min(window.screen.width, window.screen.height);
+  const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  return touch && shortSide <= 768;
+}
 
 const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
-  const [collapsed, setCollapsed] = useState(window.innerWidth <= 768);
+  const [open, setOpen] = useState(false);          // the full menu is closed by default
+  const [isPhone, setIsPhone] = useState(isPhoneScreen);
   const { userRole, setUserRole } = useUser();
   const { currentUser } = useAuth();
   const [loading, setLoading] = useState(false);
@@ -38,19 +52,10 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
 
   // Check if user is logged in
   useEffect(() => {
-    const checkAuthState = () => {
-      const user = auth.currentUser;
-      setIsLoggedIn(!!user); // Convert user object to boolean
-    };
-
-    // Check immediately on component mount
-    checkAuthState();
-
-    // Set up auth state listener
+    setIsLoggedIn(!!auth.currentUser);
     const unsubscribe = auth.onAuthStateChanged((user) => {
       setIsLoggedIn(!!user);
     });
-
     return () => unsubscribe();
   }, []);
 
@@ -73,27 +78,50 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     fetchPermissions();
   }, []);
 
+  // Track phone vs laptop
+  useEffect(() => {
+    const handleResize = () => setIsPhone(isPhoneScreen());
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  // Tell the rest of the page how much room the rail takes:
+  // App.css uses this: .app { margin-left: var(--sidebar-width) }
+  useEffect(() => {
+    document.documentElement.style.setProperty('--sidebar-width', isPhone ? '0px' : `${RAIL_WIDTH}px`);
+    document.body.classList.toggle('sb-is-phone', isPhone);
+  }, [isPhone]);
+
+  // While the menu is open: Esc closes it, and on a phone the page behind can't scroll
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', onKey);
+    const prevOverflow = document.body.style.overflow;
+    if (isPhone) document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open, isPhone]);
+
+  // Every navigation closes the menu first
+  const go = useCallback((path) => {
+    setOpen(false);
+    onNavigate(path);
+  }, [onNavigate]);
+
   // Handle logo clicks: triple-click triggers admin login, single-click navigates to sport selection.
   const handleLogoClick = () => {
     const newCount = logoClickCount + 1;
     setLogoClickCount(newCount);
     setTimeout(() => setLogoClickCount(0), 1500);
     if (newCount >= 3) {
-      onNavigate('/admin-login');
+      go('/admin-login');
     } else {
-      onNavigate('/select-sport');
+      go('/select-sport');
     }
   };
-
-  const toggleSidebar = () => setCollapsed(!collapsed);
-
-  useEffect(() => {
-    const handleResize = () => {
-      if (window.innerWidth <= 768) setCollapsed(true);
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
 
   const fetchUserData = async () => {
     const user = auth.currentUser;
@@ -108,7 +136,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
         });
         const data = await response.json();
         setUserRole(data.role);
-        onNavigate('/profile');
+        go('/profile');
       } catch (error) {
         console.error('Error fetching user data:', error);
         Swal.fire('Error', 'Could not fetch user data.', 'error');
@@ -116,7 +144,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
         setLoading(false);
       }
     } else {
-      onNavigate('/signin');
+      go('/signin');
     }
   };
 
@@ -134,26 +162,25 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     return false;
   };
 
-const handleAnalysisAccess = () => {
-  if (!hasAnalysisAccess()) {
-    Swal.fire('Authentication Required', 'Please sign in to access the Analysis page.', 'warning')
-      .then(() => onNavigate('/signin'));
-    return;
-  }
-  if (selectedSport) {
-    if (selectedSport.toUpperCase() === 'SOCCER') {
-      onNavigate('/analysis-soccer');
-    } else if (selectedSport.toUpperCase() === 'GAA') {
-      onNavigate('/analysis-gaa');
-    } else {
-      Swal.fire('Sport Not Supported', 'Analysis is available only for Soccer and GAA.', 'info');
+  const handleAnalysisAccess = () => {
+    if (!hasAnalysisAccess()) {
+      setOpen(false);
+      Swal.fire('Authentication Required', 'Please sign in to access the Analysis page.', 'warning')
+        .then(() => go('/signin'));
+      return;
     }
-  } else {
-    Swal.fire('Select Sport', 'Please select a sport from the dropdown.', 'warning');
-  }
-};
-
-  const handleTrainingClick = () => onNavigate('/training');
+    if (selectedSport) {
+      if (selectedSport.toUpperCase() === 'SOCCER') {
+        go('/analysis-soccer');
+      } else if (selectedSport.toUpperCase() === 'GAA') {
+        go('/analysis-gaa');
+      } else {
+        Swal.fire('Sport Not Supported', 'Analysis is available only for Soccer and GAA.', 'info');
+      }
+    } else {
+      Swal.fire('Select Sport', 'Please select a sport from the dropdown.', 'warning');
+    }
+  };
 
   const handleScoutingClick = () => {
     Swal.fire({
@@ -164,10 +191,10 @@ const handleAnalysisAccess = () => {
     });
   };
 
-  // New function to handle the logout button click with confirmation
+  // Sign out asks for confirmation; signed-out users go to sign in
   const handleLogoutClick = () => {
     if (isLoggedIn) {
-      // User is logged in, show confirmation dialog
+      setOpen(false);
       Swal.fire({
         title: 'Sign Out',
         text: 'Are you sure you want to sign out?',
@@ -177,128 +204,138 @@ const handleAnalysisAccess = () => {
         cancelButtonText: 'Cancel'
       }).then((result) => {
         if (result.isConfirmed) {
-          onLogout(); // Call the logout function from props
+          onLogout();
         }
       });
     } else {
-      // User is not logged in, redirect to sign in
-      onNavigate('/signin');
+      go('/signin');
     }
   };
 
-  // Handle team roster navigation based on selected sport
-  const handleTeamRosterClick = () => {
-    if (selectedSport) {
-      onNavigate(`/players/${selectedSport.toLowerCase()}`);
-    } else {
-      Swal.fire({
-        title: 'Select Sport',
-        text: 'Please select a sport first to view team roster.',
-        icon: 'warning',
-        confirmButtonText: 'OK'
-      });
-    }
-  };
+  // Menu contents, shared by the rail (icons only) and the full menu (icons + labels)
+  const path = typeof window !== 'undefined' ? window.location.pathname : '';
+  const items = [
+    { key: 'home', label: 'Home', icon: <FaHome />, onClick: () => go('/'), path: '/' },
+    { key: 'saved', label: 'Saved Games', icon: <FaSave />, onClick: () => go('/saved-games'), path: '/saved-games' },
+    { key: 'howto', label: 'How To', icon: <FaQuestionCircle />, onClick: () => go('/howto'), path: '/howto' },
+    { key: 'sep-analytics', separator: 'Analytics' },
+    { key: 'training', label: 'Training', icon: <FaChalkboardTeacher />, onClick: () => go('/training'), path: '/training' },
+    selectedSport === 'GAA'
+      ? { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' }
+      : { key: 'scouting', label: 'Scouting', icon: <FaChartLine />, onClick: handleScoutingClick },
+    { key: 'team-data', label: 'Team Data', icon: <FaDatabase />, onClick: () => go('/team-data-gaa'), path: '/team-data-gaa' },
+    { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis-gaa' },
+    { key: 'sep-account', separator: 'Account' },
+    { key: 'profile', label: loading ? 'Loading…' : 'Profile', icon: <FaUserCircle />, onClick: fetchUserData, path: '/profile', busy: loading },
+    isLoggedIn
+      ? { key: 'signout', label: 'Sign Out', icon: <FaSignOutAlt />, onClick: handleLogoutClick }
+      : { key: 'signin', label: 'Sign In', icon: <FaSignInAlt />, onClick: handleLogoutClick, path: '/signin' },
+  ];
+  const isActive = (item) => !!item.path && (item.path === '/' ? path === '/' : path.startsWith(item.path));
 
   return (
-    <div className={`sidebar ${collapsed ? 'collapsed' : ''}`}>
-      <button className="toggle-button" onClick={toggleSidebar}>
-        {collapsed ? <FaChevronRight /> : <FaChevronLeft />}
-      </button>
-      {!collapsed && (
-        <div className="user-info">
+    <>
+      {/* Laptop: icon rail, always visible */}
+      {!isPhone && (
+        <aside className="sb-rail" aria-label="Main menu (collapsed)">
+          <button
+            type="button"
+            className="sb-rail-toggle"
+            aria-label="Open menu"
+            aria-expanded={open}
+            onClick={() => setOpen(true)}
+          >
+            <FaBars />
+          </button>
+          <ul className="sb-rail-list">
+            {items.map(item => (item.separator
+              ? <li key={item.key} className="sb-rail-sep" aria-hidden="true" />
+              : (
+                <li key={item.key}>
+                  <button
+                    type="button"
+                    className={`sb-rail-btn ${isActive(item) ? 'is-active' : ''}`}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={isActive(item) ? 'page' : undefined}
+                    onClick={item.onClick}
+                    disabled={item.busy}
+                  >
+                    {item.icon}
+                  </button>
+                </li>
+              )))}
+          </ul>
+        </aside>
+      )}
+
+      {/* Phone: floating menu button */}
+      {isPhone && !open && (
+        <button type="button" className="sb-fab" aria-label="Open menu" onClick={() => setOpen(true)}>
+          <FaBars />
+        </button>
+      )}
+
+      {/* Full menu: slides out over the page on both laptop and phone */}
+      {open && <div className="sb-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />}
+      <aside
+        className={`sb-panel ${open ? 'is-open' : ''} ${isPhone ? 'is-phone' : ''}`}
+        aria-label="Main menu"
+        aria-hidden={!open}
+      >
+        <div className="sb-panel-head">
           <img
             src={logo}
-            alt="Scorelect Logo"
-            className="logo"
+            alt="Scorelect"
+            className="sb-logo"
             onClick={handleLogoClick}
-            style={{ cursor: 'pointer' }}
           />
+          <button
+            type="button"
+            className="sb-close"
+            aria-label="Close menu"
+            onClick={() => setOpen(false)}
+            tabIndex={open ? 0 : -1}
+          >
+            {isPhone ? <FaTimes /> : <FaChevronLeft />}
+          </button>
         </div>
-      )}
-      <nav>
-        <ul>
-          <li>
-            <div className="sport-select-label">
-              {!collapsed && (
-                <>
-                  <div className="select-sport-text">Select Sport:</div>
-                  <select value={selectedSport} onChange={(e) => onSportChange(e.target.value)}>
-                    <option value="GAA">GAA</option>
-                    <option value="Soccer">Soccer</option>
-                    <option value="Basketball">Basketball</option>
-                    <option value="AmericanFootball">American Football</option>
-                  </select>
-                </>
-              )}
-            </div>
-          </li>
-          <li>
-            <button onClick={() => onNavigate('/')}>
-              <FaHome className="icon" size={16} />
-              {!collapsed && 'Home'}
-            </button>
-          </li>
-          <li>
-            <button onClick={() => onNavigate('/saved-games')}>
-              <FaSave className="icon" size={16} />
-              {!collapsed && 'Saved Games'}
-            </button>
-          </li>
-          <li>
-            <button onClick={() => onNavigate('/howto')}>
-              <FaQuestionCircle className="icon" size={16} />
-              {!collapsed && 'How To'}
-            </button>
-          </li>
-          <li className="separator">{!collapsed && 'Analytics'}</li>
-          <li>
-            <button onClick={handleTrainingClick}>
-              <FaChalkboardTeacher className="icon" size={16} />
-              {!collapsed && 'Training'}
-            </button>
-          </li>
-          <li>
-            {selectedSport === 'GAA' ? (
-              <button onClick={() => onNavigate('/player-data-gaa')}>
-                <FaChartLine className="icon" size={16} />
-                {!collapsed && 'Player Data'}
-              </button>
-            ) : (
-              <button onClick={handleScoutingClick}>
-                <FaChartLine className="icon" size={16} />
-                {!collapsed && 'Scouting'}
-              </button>
-            )}
-          </li>
-          <li>
-            <button onClick={() => onNavigate('/team-data-gaa')}>
-              <FaDatabase className="icon" size={16} />
-              {!collapsed && 'Team Data'}
-            </button>
-          </li>
-          <li>
-            <button onClick={handleAnalysisAccess}>
-              <FaChartBar className="icon" size={16} />
-              {!collapsed && 'Analysis'}
-            </button>
-          </li>
-          <li className="separator">{!collapsed && 'Account'}</li>
-          <li>
-            <button onClick={fetchUserData} className={`profile-button ${loading ? 'loading' : ''}`}>
-              <FaUserCircle className="icon" size={16} />
-              {!collapsed && (loading ? 'Loading...' : 'Profile')}
-            </button>
-          </li>
-          <li>
-            <button onClick={handleLogoutClick}>
-              {isLoggedIn ? <FaSignOutAlt className="icon" size={16} /> : <FaSignInAlt className="icon" size={16} />}
-              {!collapsed && (isLoggedIn ? 'Sign Out' : 'Sign In')}
-            </button>
-          </li>
+
+        <label className="sb-sport">
+          <span>Sport</span>
+          <select
+            value={selectedSport}
+            onChange={(e) => onSportChange(e.target.value)}
+            tabIndex={open ? 0 : -1}
+          >
+            <option value="GAA">GAA</option>
+            <option value="Soccer">Soccer</option>
+            <option value="Basketball">Basketball</option>
+            <option value="AmericanFootball">American Football</option>
+          </select>
+        </label>
+
+        <ul className="sb-list">
+          {items.map(item => (item.separator
+            ? <li key={item.key} className="sb-sep">{item.separator}</li>
+            : (
+              <li key={item.key}>
+                <button
+                  type="button"
+                  className={`sb-item ${isActive(item) ? 'is-active' : ''} ${item.busy ? 'is-busy' : ''}`}
+                  aria-current={isActive(item) ? 'page' : undefined}
+                  onClick={item.onClick}
+                  disabled={item.busy}
+                  tabIndex={open ? 0 : -1}
+                >
+                  <span className="sb-item-icon">{item.icon}</span>
+                  {item.label}
+                </button>
+              </li>
+            )))}
         </ul>
-      </nav>
-    </div>
+      </aside>
+    </>
   );
 };
 

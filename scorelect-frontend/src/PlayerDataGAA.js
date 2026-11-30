@@ -495,15 +495,16 @@ function PhonePlayerCard({ p, rank, perGame, onOpen }) {
         </span>
         <span className="pdg-m-score">
           <b>{per(p.score)}</b>
-          <small>xScore {(perGame ? p.xScore / (p.games || 1) : p.xScore).toFixed(1)}</small>
+          <span className={`pdg-diff-chip ${tone}`}>
+            {signed(diff)} vs {(perGame ? p.xScore / (p.games || 1) : p.xScore).toFixed(1)}
+          </span>
         </span>
-        <span className={`pdg-diff-chip ${tone}`}>{signed(diff)}</span>
       </div>
       <div className="pdg-m-card-stats">
-        <span>Shots <b>{per(p.totalShots)}</b></span>
-        <span>Goals <b style={{ color: p.goals >= p.xGoals ? GREEN : RED }}>{per(p.goals)}</b></span>
-        <span>Pts <b style={{ color: p.points >= p.xPoints ? GREEN : RED }}>{per(p.points)}</b></span>
-        <span>Acc <b>{p.accuracy.toFixed(0)}%</b></span>
+        <span><small>Shots</small><b>{per(p.totalShots)}</b></span>
+        <span><small>Goals</small><b style={{ color: p.goals >= p.xGoals ? GREEN : RED }}>{per(p.goals)}</b></span>
+        <span><small>Points</small><b style={{ color: p.points >= p.xPoints ? GREEN : RED }}>{per(p.points)}</b></span>
+        <span><small>Accuracy</small><b>{p.accuracy.toFixed(0)}%</b></span>
       </div>
     </button>
   );
@@ -1022,6 +1023,7 @@ export default function PlayerDataGAA() {
   const [showFilters, setShowFilters] = useState(false);
   const [openPlayerKey, setOpenPlayerKey] = useState(null);
   const [visibleCount, setVisibleCount] = useState(30);
+  const [showSearch, setShowSearch] = useState(false);
 
   // Determine active user ID based on data source
   const activeUserId = useMemo(() => {
@@ -1258,17 +1260,17 @@ export default function PlayerDataGAA() {
         <header className="pdg-m-header">
           <h1>Player Analytics</h1>
           <button type="button" className="pdg-m-icon" aria-label="Model accuracy" onClick={() => setShowCalibration(true)}>
-            <Icon d={PULSE} size={18} />
+            <Icon d={PULSE} size={20} />
           </button>
           {isAdmin && (
             <button type="button" className="pdg-m-icon" aria-label="Admin settings" onClick={() => setShowAdmin(true)}>
-              <Icon d={GEAR} size={18}><circle cx="12" cy="12" r="3" /></Icon>
+              <Icon d={GEAR} size={20}><circle cx="12" cy="12" r="3" /></Icon>
             </button>
           )}
         </header>
 
         <button type="button" className="pdg-m-filterbar" onClick={() => setShowFilters(true)}>
-          <Icon d="M4 6h16M7 12h10M10 18h4" size={18} />
+          <Icon d="M4 6h16M7 12h10M10 18h4" size={20} />
           <span className="pdg-m-filterbar-text">
             <strong>{selectedDatasetName || 'Choose a dataset'} · {selectedGameIds.length} {selectedGameIds.length === 1 ? 'game' : 'games'}</strong>
             <span>
@@ -1294,7 +1296,7 @@ export default function PlayerDataGAA() {
               <label className="pdg-m-sort">
                 <span className="pdg-visually-hidden">Sort by</span>
                 <select value={sortKey} onChange={e => { const k = e.target.value; setSortKey(k); setSortDir(k === 'player' ? 'asc' : 'desc'); }}>
-                  {PHONE_SORTS.map(s => <option key={s.key} value={s.key}>Sort: {s.label}</option>)}
+                  {PHONE_SORTS.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
                 </select>
               </label>
               <button
@@ -1303,18 +1305,30 @@ export default function PlayerDataGAA() {
                 aria-label={sortDir === 'desc' ? 'Sorted high to low, tap to reverse' : 'Sorted low to high, tap to reverse'}
                 onClick={() => setSortDir(d => (d === 'desc' ? 'asc' : 'desc'))}
               >
-                <Icon d={sortDir === 'desc' ? 'M12 5v14M6 13l6 6 6-6' : 'M12 19V5M6 11l6-6 6 6'} size={16} />
+                <Icon d={sortDir === 'desc' ? 'M12 5v14M6 13l6 6 6-6' : 'M12 19V5M6 11l6-6 6 6'} size={18} />
+              </button>
+              <button
+                type="button"
+                className={`pdg-m-icon ${showSearch || search ? 'is-on' : ''}`}
+                aria-label={showSearch || search ? 'Hide search' : 'Search players'}
+                aria-expanded={showSearch || !!search}
+                onClick={() => { if (showSearch || search) { setShowSearch(false); setSearch(''); } else { setShowSearch(true); } }}
+              >
+                <Icon d="m20 20-3.5-3.5" size={20}><circle cx="11" cy="11" r="7" /></Icon>
               </button>
             </div>
 
-            <input
-              className="pdg-m-search"
-              type="search"
-              aria-label="Search players"
-              placeholder={`Search ${formattedLeaderboard.length} players…`}
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
+            {(showSearch || search) && (
+              <input
+                className="pdg-m-search"
+                type="search"
+                aria-label="Search players"
+                placeholder={`Search ${formattedLeaderboard.length} players…`}
+                value={search}
+                autoFocus
+                onChange={e => setSearch(e.target.value)}
+              />
+            )}
 
             <section className="pdg-m-list" aria-label="Leaderboard">
               {rows.slice(0, visibleCount).map((p, i) => (

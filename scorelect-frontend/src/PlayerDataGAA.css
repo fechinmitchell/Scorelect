@@ -1430,3 +1430,92 @@
 /* Existing modals on a phone: use the full width */
 .pdg-m .pdg-modal-overlay { padding: 0.5rem; }
 .pdg-m .pdg-modal { max-height: 92vh; overflow-y: auto; }
+
+/* =====================================================================
+   PHONE: larger sizes (v2). Overrides the phone rules above.
+   ===================================================================== */
+.pdg-page.pdg-m { gap: 0.8rem; padding-top: calc(0.65rem + env(safe-area-inset-top, 0px)); }
+
+.pdg-m-header h1 { font-size: 1.5rem; }
+.pdg-m .pdg-m-icon { width: 48px; height: 48px; border-radius: 14px; }
+.pdg-m-icon.is-on { border-color: var(--primary); color: var(--primary-light); }
+
+.pdg-m-filterbar { min-height: 64px; padding: 0.55rem 0.8rem 0.55rem 1rem; border-radius: 16px; gap: 0.75rem; }
+.pdg-m-filterbar-text { gap: 2px; }
+.pdg-m-filterbar-text strong { font-size: 1rem; font-weight: 700; }
+.pdg-m-filterbar-text span { font-size: 0.82rem; color: #b4b4bd; }
+.pdg-m-filterbar-badge { padding: 0.4rem 0.8rem; font-size: 0.875rem; }
+
+/* Stat cards: one row you swipe sideways */
+.pdg-m-stats {
+  display: flex;
+  gap: 0.6rem;
+  overflow-x: auto;
+  margin: 0 -1rem;
+  padding: 0 1rem 2px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+.pdg-m-stats::-webkit-scrollbar { display: none; }
+.pdg-m-stats .pdg-stat-card {
+  flex: 0 0 148px;
+  box-sizing: border-box;
+  padding: 0.75rem 0.9rem;
+  border-radius: 16px;
+  scroll-snap-align: start;
+}
+.pdg-m-stats .pdg-stat-label { font-size: 0.75rem; color: #b4b4bd; }
+.pdg-m-stats .pdg-stat-value { font-size: 1.75rem; font-weight: 800; line-height: 1.1; }
+.pdg-m-stats .pdg-stat-sub { font-size: 0.82rem; }
+
+.pdg-m-controls { gap: 0.5rem; }
+.pdg-m-controls .pdg-toggle-group { border-radius: 14px; }
+.pdg-m-controls .pdg-toggle { min-height: 42px; font-size: 0.95rem; }
+.pdg-m-controls .pdg-toggle.active { font-weight: 700; }
+.pdg-m-sort select { height: 50px; max-width: 128px; border-radius: 14px; font-size: 16px; }
+
+.pdg-m-search { height: 50px; border-radius: 14px; }
+
+.pdg-m-list { gap: 0.65rem; }
+
+.pdg-m-card { gap: 0.75rem; padding: 1rem; border-radius: 18px; }
+.pdg-m-card-top { gap: 0.75rem; }
+.pdg-m-rank { width: 34px; height: 34px; font-size: 0.95rem; font-weight: 800; }
+.pdg-m-who { gap: 2px; }
+.pdg-m-who strong { font-size: 1.125rem; font-weight: 700; }
+.pdg-m-who span { font-size: 0.875rem; color: #b4b4bd; }
+.pdg-m-score { gap: 0.3rem; }
+.pdg-m-score b { font-size: 1.875rem; }
+.pdg-m-score .pdg-diff-chip { font-size: 0.8rem; padding: 0.2rem 0.5rem; white-space: nowrap; }
+
+.pdg-m-card-stats {
+  gap: 0.4rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+.pdg-m-card-stats > span { display: flex; flex-direction: column; gap: 1px; }
+.pdg-m-card-stats small { font-size: 0.75rem; color: #b4b4bd; }
+.pdg-m-card-stats b { font-size: 1.06rem; }
+
+.pdg-m-more { min-height: 52px; font-size: 0.95rem; border-radius: 14px; }
+
+/* Player detail */
+.pdg-m-back { height: 48px; font-size: 1.05rem; }
+.pdg-m-detail-who h1 { font-size: 1.65rem; }
+.pdg-m-detail-who span { font-size: 0.9rem; }
+.pdg-m-vs p { font-size: 0.875rem; }
+.pdg-m-vs-nums span { font-size: 0.75rem; }
+.pdg-m-tiles { gap: 0.6rem; }
+.pdg-m-tile { padding: 0.75rem 0.8rem; }
+.pdg-m-tile span { font-size: 0.72rem; }
+.pdg-m-tile b { font-size: 1.4rem; }
+.pdg-m-tile small { font-size: 0.75rem; }
+
+/* Filters sheet */
+.pdg-m-sheet-head h2 { font-size: 1.25rem; }
+.pdg-m-sheet .pdg-field-label { font-size: 0.75rem; }
+.pdg-m-sheet .pdg-game-item { font-size: 0.95rem; }
+.pdg-m-sheet .pdg-game-name { font-size: 0.95rem; }
+.pdg-m-chips button { min-height: 44px; font-size: 0.95rem; }
+.pdg-m-sheet .pdg-toggle { font-size: 0.95rem; min-height: 44px; }
+.pdg-m-sheet .pdg-btn-text { font-size: 0.95rem; min-height: 44px; }

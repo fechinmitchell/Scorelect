@@ -166,9 +166,14 @@ const PitchGraphic = () => {
         // on screen, the pitch's width is the landscape height
         let h = available;
         if (pitchView === 'full') {
-          const reserved = 270; // score bar + player strip + bottom toolbar
-          const maxByHeight = (window.innerHeight - reserved) * (pitchHeight / pitchWidth);
-          h = Math.min(available, Math.max(maxByHeight, 220));
+          // Fit the whole pitch between where it starts and the bottom toolbar,
+          // using the real heights on this phone rather than a guess
+          const top = Math.max(el.getBoundingClientRect().top, 0);
+          const toolbar = document.querySelector('.pg-m-toolbar');
+          const toolbarH = toolbar ? toolbar.offsetHeight : 80;
+          const lengthAvailable = window.innerHeight - top - toolbarH - 20; // 8px wrapper padding + breathing room
+          const maxByHeight = lengthAvailable * (pitchHeight / pitchWidth);
+          h = Math.min(available, Math.max(maxByHeight, 200));
         }
         setCanvasSize({ width: h * (pitchWidth / pitchHeight), height: h });
       } else {
@@ -178,10 +183,13 @@ const PitchGraphic = () => {
     };
 
     compute();
+    // run again once fonts and the header have settled, so the height is exact
+    const settle = setTimeout(compute, 350);
     const ro = new ResizeObserver(compute);
     ro.observe(el);
     window.addEventListener('resize', compute);
     return () => {
+      clearTimeout(settle);
       ro.disconnect();
       window.removeEventListener('resize', compute);
     };

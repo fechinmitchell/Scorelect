@@ -5,7 +5,11 @@ import Swal from 'sweetalert2';
 import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { firestore } from './firebase';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
-import { useCalibrationModel, calculateXP, calculateXG } from './components/Model2026';
+import { useCalibrationModel } from './components/Model2026';
+import {
+  evaluateShot, emptyTotals, addToTotals, finishTotals,
+  matchKey, playerNameOf, teamOf, matchesYear, matchesShotType,
+} from './components/shotScoring';
 
 import './PlayerDataGAA.css';
 
@@ -17,31 +21,6 @@ const PUBLIC_CONFIG_PATH = 'config/publicDataset';
 const DEFAULT_USER_ID = 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2';
 const DEFAULT_DATASET = 'AllIreland2025';
 const CALIBRATION_DATASET = 'GAA All Shots Formatted';
-const GOAL_X = 145;
-const GOAL_Y = 44;
-const MIDLINE_X = 72.5;
-
-// GAA 2025 Scoring Rules:
-// - Goal (under crossbar) = 3 points
-// - Point from INSIDE 40m arc = 1 point
-// - Point from OUTSIDE 40m arc = 2 points (cleanly kicked)
-// - 45 (free from 45m line) = 1 point
-// - Frees/Marks from outside 40m arc = 2 points
-
-// The 40m arc is 40m from goal (distance from goal line center)
-const ARC_DISTANCE_METERS = 40;
-const ARC_CUTOFF = 20; // two-point arc stops at the 20m line
-const MISS_REGEX = /miss|wide|short|blocked|post/;
-const POINT_SCORE_ACTIONS = ['point', 'free', 'fortyfive', '45', 'offensive mark', 'mark'];
-
-// Placed balls: frees, 45s, penalties and marks — any outcome
-const isPlacedBall = (act) => /free|fortyfive|\b45\b|penalty|pen miss|mark/.test(act);
-
-function getMatchTeams(gameName = '') {
-  const parts = String(gameName).split('_');
-  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : gameName;
-}
-
 // "All columns" view (the original full set)
 const LEADERBOARD_COLUMNS = [
   { key: 'totalShots',  label: 'Shots',        decimals: 0, perGame: true },
@@ -283,14 +262,6 @@ function useFetchMultipleGames(userId, selectedGameIds) {
   return { combinedData, loading };
 }
 
-function translateShotToOneSide(shot) {
-  const x = parseFloat(shot.x) || 0;
-  const y = parseFloat(shot.y) || 0;
-  const targetGoal = x <= MIDLINE_X ? { x: 0, y: GOAL_Y } : { x: GOAL_X, y: GOAL_Y };
-  const dx = x - targetGoal.x;
-  const dy = y - targetGoal.y;
-  return { ...shot, distMeters: Math.sqrt(dx * dx + dy * dy) };
-}
 
 /*******************************************
  * SMALL COMPONENTS
@@ -399,7 +370,7 @@ function GamesDropdown({ games, selectedGameIds, onToggleGame, onSelectAll, onDe
  * LAPTOP LEADERBOARD
  *******************************************/
 function MainLeaderboard({
-  rows, totalPlayers, userId, gameIds,
+  rows, totalPlayers, userId, gameIds, trendFilters,
   perGame, setPerGame, columnsMode, setColumnsMode,
   search, setSearch, sortKey, sortDir, onSort,
 }) {
@@ -445,7 +416,7 @@ function MainLeaderboard({
               <tr key={`${p.team}-${p.player}`}>
                 <td className="pdg-rank-col">{i + 1}</td>
                 <td className="pdg-player-cell">
-                  <Link to="/team-trends" state={{ teamName: p.team, playerName: p.player, userId, gameIds }}>
+                  <Link to="/team-trends" state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters }}>
                     {p.player}
                   </Link>
                   <span>{p.team} · {p.games} {p.games === 1 ? 'game' : 'games'}</span>
@@ -510,7 +481,7 @@ function PhonePlayerCard({ p, rank, perGame, onOpen }) {
   );
 }
 
-function PhonePlayerDetail({ p, rank, perGame, setPerGame, onClose, userId, gameIds }) {
+function PhonePlayerDetail({ p, rank, perGame, setPerGame, onClose, userId, gameIds, trendFilters }) {
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -586,7 +557,7 @@ function PhonePlayerDetail({ p, rank, perGame, setPerGame, onClose, userId, game
       <div className="pdg-m-detail-foot">
         <Link
           to="/team-trends"
-          state={{ teamName: p.team, playerName: p.player, userId, gameIds }}
+          state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters }}
           className="pdg-m-primary"
         >
           View trends <Icon d="M5 12h14M13 6l6 6-6 6" size={18} />
@@ -1088,87 +1059,27 @@ export default function PlayerDataGAA() {
   const formattedLeaderboard = useMemo(() => {
     if (!combinedData || combinedData.length === 0) return [];
 
-    const shotsFiltered = combinedData.filter(shot => {
-      const act = (shot.action || '').toLowerCase().trim();
-      const matchesYear = selectedYear === 'All' ||
-        (shot.matchDate && new Date(shot.matchDate).getFullYear().toString() === selectedYear);
-      const matchesTeam = selectedTeam === 'All' || shot.team === selectedTeam;
-      const placed = isPlacedBall(act);
-      const matchesType = shotType === 'all' || (shotType === 'placed' ? placed : !placed);
-      return matchesYear && matchesTeam && matchesType;
-    });
+    const shotsFiltered = combinedData.filter(shot =>
+      matchesYear(shot, selectedYear) &&
+      (selectedTeam === 'All' || shot.team === selectedTeam) &&
+      matchesShotType(shot, shotType)
+    );
     if (shotsFiltered.length === 0) return [];
 
+    // Same rules as Team Trends and Team Details (components/shotScoring.js)
     const agg = {};
-
     shotsFiltered.forEach(shot => {
-      const name = String(shot.playerName ?? '').trim() || 'Unknown';
-      const team = shot.team || 'Unknown';
+      const name = playerNameOf(shot);
+      const team = teamOf(shot);
       const key = `${team}__${name}`;
-      if (!agg[key]) {
-        agg[key] = {
-          player: name, team,
-          points: 0, goals: 0, xPoints: 0, xGoals: 0,
-          twoPointers: 0, onePointers: 0, misses: 0,
-          totalShots: 0, scored: 0, distAcc: 0,
-          gamesSet: new Set(),
-        };
-      }
-      const p = agg[key];
-      p.totalShots += 1;
-      p.gamesSet.add(`${getMatchTeams(shot.gameName || '')}__${shot.matchDate || ''}`);
-
-      const act = (shot.action || '').toLowerCase().trim();
-      const typeLower = (shot.type || '').toLowerCase();
-
-      const translated = translateShotToOneSide(shot);
-      const dist = translated.distMeters;
-      p.distAcc += dist;
-      const x = parseFloat(shot.x) || 0;
-      const fromEndline = x <= MIDLINE_X ? x : GOAL_X - x;
-
-      const isMiss = MISS_REGEX.test(act);
-      const isGoalAttempt = act.includes('goal') || act === 'pen miss' || typeLower === 'goal' || typeLower === 'saved';
-      const isFortyFive = act.includes('45') || act.includes('fortyfive');
-      const twoPtZone = !isFortyFive && dist >= ARC_DISTANCE_METERS && fromEndline >= ARC_CUTOFF;
-
-      // Expected values — every attempt contributes
-      if (isGoalAttempt) {
-        p.xGoals += calculateXG(shot, null, calibrationModel);
-      } else {
-        p.xPoints += calculateXP(shot, null, calibrationModel) * (twoPtZone ? 2 : 1);
-      }
-
-      // Actual outcomes
-      if (!isMiss && (act === 'goal' || act === 'penalty goal')) {
-        p.goals += 1;
-        p.scored += 1;
-      } else if (!isMiss && POINT_SCORE_ACTIONS.includes(act)) {
-        const value = twoPtZone ? 2 : 1;
-        p.points += value;
-        if (value === 2) p.twoPointers += 1;
-        else p.onePointers += 1;
-        p.scored += 1;
-      } else if (isMiss) {
-        p.misses += 1;
-      }
+      if (!agg[key]) agg[key] = { player: name, team, totals: emptyTotals(), gamesSet: new Set() };
+      agg[key].gamesSet.add(matchKey(shot));
+      addToTotals(agg[key].totals, evaluateShot(shot, calibrationModel));
     });
 
-    return Object.values(agg).map(p => {
-      const games = p.gamesSet.size;
-      delete p.gamesSet;
-      const score = p.goals * 3 + p.points;
-      const xScore = p.xPoints + p.xGoals * 3;
-      return {
-        ...p,
-        games,
-        score,
-        xScore,
-        diff: score - xScore,
-        avgDist: p.totalShots > 0 ? p.distAcc / p.totalShots : 0,
-        accuracy: p.totalShots > 0 ? (p.scored / p.totalShots) * 100 : 0,
-        Total_Points: p.points,
-      };
+    return Object.values(agg).map(a => {
+      const t = finishTotals(a.totals, a.gamesSet.size);
+      return { player: a.player, team: a.team, ...t, Total_Points: t.points };
     });
   }, [combinedData, selectedYear, selectedTeam, shotType, calibrationModel]);
 
@@ -1387,6 +1298,7 @@ export default function PlayerDataGAA() {
             onClose={() => setOpenPlayerKey(null)}
             userId={activeUserId}
             gameIds={selectedGameIds}
+            trendFilters={{ year: selectedYear, shotType }}
           />
         )}
 
@@ -1474,6 +1386,7 @@ export default function PlayerDataGAA() {
             totalPlayers={formattedLeaderboard.length}
             userId={activeUserId}
             gameIds={selectedGameIds}
+            trendFilters={{ year: selectedYear, shotType }}
             perGame={perGame}
             setPerGame={setPerGame}
             columnsMode={columnsMode}

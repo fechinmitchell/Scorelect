@@ -1519,3 +1519,76 @@
 .pdg-m-chips button { min-height: 44px; font-size: 0.95rem; }
 .pdg-m-sheet .pdg-toggle { font-size: 0.95rem; min-height: 44px; }
 .pdg-m-sheet .pdg-btn-text { font-size: 0.95rem; min-height: 44px; }
+
+/* =====================================================================
+   PHONE: tidy-up (v3). Slightly smaller, nothing runs off the screen.
+   ===================================================================== */
+
+/* Title on one line beside the menu button */
+.pdg-m-header h1 { font-size: 1.3rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pdg-m .pdg-m-header .pdg-m-icon { width: 44px; height: 44px; border-radius: 12px; }
+
+/* Filter summary */
+.pdg-m-filterbar { min-height: 58px; padding: 0.5rem 0.7rem 0.5rem 0.85rem; border-radius: 14px; }
+.pdg-m-filterbar-text strong { font-size: 0.95rem; }
+.pdg-m-filterbar-text span { font-size: 0.78rem; }
+.pdg-m-filterbar-badge { padding: 0.35rem 0.7rem; font-size: 0.8rem; }
+
+/* The four KPIs: a 2 x 2 grid that fits the screen (no sideways scrolling) */
+.pdg-m-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  scroll-snap-type: none;
+}
+.pdg-m-stats .pdg-stat-card {
+  flex: none;
+  width: auto;
+  min-width: 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: 14px;
+}
+.pdg-m-stats .pdg-stat-label { font-size: 0.7rem; }
+.pdg-m-stats .pdg-stat-value { font-size: 1.45rem; line-height: 1.15; }
+.pdg-m-stats .pdg-stat-sub { font-size: 0.75rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+/* Controls: Totals / Per game on its own row, sort + buttons underneath */
+.pdg-m-controls { flex-wrap: wrap; gap: 0.5rem; }
+.pdg-m-controls .pdg-toggle-group.is-grow {
+  flex: 1 1 100%;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 12px;
+}
+.pdg-m-controls .pdg-toggle {
+  min-height: 40px;
+  padding: 0 0.5rem;
+  font-size: 0.92rem;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+}
+.pdg-m-sort { flex: 1; min-width: 0; }
+.pdg-m-sort select { width: 100%; max-width: none; height: 46px; border-radius: 12px; }
+.pdg-m .pdg-m-controls .pdg-m-icon { width: 46px; height: 46px; border-radius: 12px; }
+.pdg-m-search { height: 46px; border-radius: 12px; }
+
+/* Player cards: a touch smaller */
+.pdg-m-list { gap: 0.55rem; }
+.pdg-m-card { padding: 0.85rem 0.9rem; gap: 0.6rem; border-radius: 16px; }
+.pdg-m-card-top { gap: 0.65rem; }
+.pdg-m-rank { width: 30px; height: 30px; font-size: 0.85rem; }
+.pdg-m-who strong { font-size: 1.02rem; }
+.pdg-m-who span { font-size: 0.82rem; }
+.pdg-m-score b { font-size: 1.6rem; }
+.pdg-m-score .pdg-diff-chip { font-size: 0.75rem; padding: 0.15rem 0.45rem; }
+.pdg-m-card-stats { padding-top: 0.55rem; }
+.pdg-m-card-stats small { font-size: 0.7rem; }
+.pdg-m-card-stats b { font-size: 0.98rem; }

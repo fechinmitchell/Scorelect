@@ -1,102 +1,115 @@
-import React, { useEffect, useState, useRef, useMemo } from "react";
-import { useParams, useNavigate, useLocation } from "react-router-dom";
-import { useCalibrationModel, calculateXP, calculateXG, _engineerFeatures } from "./Model2026";
-import { doc, getDoc, getDocs, collection } from "firebase/firestore";
-import { firestore } from "../firebase";
-import Swal from "sweetalert2";
-import { Stage } from "react-konva";
-import Modal from "react-modal";
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
-
-// Import icons
-import { 
-  FaDownload, 
-  FaCog, 
-  FaFilter, 
-  FaChartBar, 
-  FaUser
-} from 'react-icons/fa';
+// src/components/TeamDetails.js
+// Team shot map. Stats follow the filters and use the same rules as
+// Player Data and Team Trends (components/shotScoring.js).
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useCalibrationModel, _engineerFeatures } from './Model2026';
+import Swal from 'sweetalert2';
+import { Stage } from 'react-konva';
+import Modal from 'react-modal';
+import jsPDF from 'jspdf';
+import html2canvas from 'html2canvas';
+import { FaDownload, FaCog } from 'react-icons/fa';
 
 import {
   renderGAAPitch,
   renderOneSidePitchShots,
-  renderLegendOneSideShots,
-  translateShotToOneSide,
-  translateShotToLeftSide,
-  getShotCategory
-} from "./GAAPitchComponents";
+  getShotCategory,
+} from './GAAPitchComponents';
+import {
+  evaluateShot, totalsFor, matchKey, resolveSource, loadShots,
+} from './shotScoring';
+import useIsPhone from './useIsPhone';
 
-// Import our new CSS
 import './TeamDetails.css';
+import './TeamPages.css';
 
 /* ───────────────────────── Modal root */
-Modal.setAppElement("#root");
+Modal.setAppElement('#root');
 
 /* ─── Pitch metrics ─────────────────────────────────────────────────── */
 const pitchW = 145;
 const pitchH = 88;
-const halfX  = pitchW / 2;   // 72.5 m
-const goalX  = 0;            // always measure to left goal
-const goalY  = pitchH / 2;   // 44 m
+const halfX = pitchW / 2;   // 72.5 m
+const goalX = 0;            // always measure to left goal
+const goalY = pitchH / 2;   // 44 m
 const canvas = { width: 930, height: 530 };
+const xScale = canvas.width / pitchW;
+const yScale = canvas.height / pitchH;
+const HALF_W = xScale * (pitchW / 2); // 465 px at full size
+const HALF_H = yScale * pitchH;       // 530 px at full size
 
 /* ─── Colour defaults ──────────────────────────────────────────────── */
 const fallbackColors = {
-  goal: "#FFFF33",
-  point: "#39FF14",
-  miss: "red",
-  setplayscore: "#39FF14",
-  setplaymiss: "red",
-  "penalty goal": "#FF8C00",
-  blocked: "red"
+  goal: '#FFFF33',
+  point: '#39FF14',
+  miss: 'red',
+  setplayscore: '#39FF14',
+  setplaymiss: 'red',
+  'penalty goal': '#FF8C00',
+  blocked: 'red'
 };
 
 const defaultMapping = {
-  free: "setplayscore",
-  "free miss": "setplaymiss",
-  "free wide": "setplaymiss",
-  "free short": "setplaymiss",
-  fortyfive: "setplayscore",
-  "fortyfive wide": "setplaymiss",
-  "fortyfive short": "setplaymiss"
+  free: 'setplayscore',
+  'free miss': 'setplaymiss',
+  'free wide': 'setplaymiss',
+  'free short': 'setplaymiss',
+  fortyfive: 'setplayscore',
+  'fortyfive wide': 'setplaymiss',
+  'fortyfive short': 'setplaymiss'
 };
 
-/* ─── Settings modal (using className instead of styled-components) ─── */
-function SettingsModal({
-  isOpen,
-  onRequestClose,
-  actionMapping,
-  setActionMapping,
-  markerColors,
-  setMarkerColors
-}) {
+const LEGEND_LABELS = {
+  goal: 'Goal',
+  point: 'Point',
+  miss: 'Miss',
+  setplayscore: 'Placed ball scored',
+  setplaymiss: 'Placed ball missed',
+  'penalty goal': 'Penalty goal',
+  blocked: 'Blocked',
+};
+
+// Quick filters
+const SHOW_OPTIONS = [
+  ['all', 'All shots'],
+  ['scores', 'Scores'],
+  ['misses', 'Misses'],
+  ['goals', 'Goal attempts'],
+  ['placed', 'Placed balls'],
+];
+
+const readStored = (key, fallback) => {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') || fallback; } catch { return fallback; }
+};
+
+/* ─── Settings modal ─────────────────────────────────────────────── */
+function SettingsModal({ isOpen, onRequestClose, actionMapping, setActionMapping, markerColors, setMarkerColors, isPhone }) {
   const mappingKeys = Object.keys(actionMapping);
-  const colorKeys   = Object.keys(markerColors);
+  const colorKeys = Object.keys(markerColors);
 
   return (
-    <Modal 
-      isOpen={isOpen} 
+    <Modal
+      isOpen={isOpen}
       onRequestClose={onRequestClose}
-      className="team-details-modal-content"
-      overlayClassName="team-details-modal-overlay"
+      className={`team-details-modal-content ${isPhone ? 'tp-sheet' : ''}`}
+      overlayClassName={`team-details-modal-overlay ${isPhone ? 'tp-sheet-overlay' : ''}`}
       contentLabel="Settings"
     >
-      <h2 className="team-details-modal-title">Settings</h2>
+      <h2 className="team-details-modal-title">Colours and settings</h2>
 
-      {/* mapping */}
-      <h3 className="color-modal-header">Action Mapping</h3>
+      <h3 className="color-modal-header">Action mapping</h3>
       <div className="color-modal-grid">
         {mappingKeys.map((k) => (
           <div key={k} className="team-details-modal-row">
             <span className="team-details-modal-label">{k}</span>
-            <select 
+            <select
               className="Select"
               value={actionMapping[k]}
-              onChange={(e)=>setActionMapping({...actionMapping,[k]:e.target.value})}
+              onChange={(e) => setActionMapping({ ...actionMapping, [k]: e.target.value })}
             >
-              <option value="setplayscore">Set‑Play Score</option>
-              <option value="setplaymiss">Set‑Play Miss</option>
+              <option value="setplayscore">Set-Play Score</option>
+              <option value="setplaymiss">Set-Play Miss</option>
               <option value="goal">Goal</option>
               <option value="point">Point</option>
               <option value="miss">Miss</option>
@@ -107,20 +120,19 @@ function SettingsModal({
         ))}
       </div>
 
-      {/* colours */}
-      <h3 className="color-modal-header">Marker Colours</h3>
+      <h3 className="color-modal-header">Marker colours</h3>
       <div className="color-modal-grid">
-        {colorKeys.map((k)=>(
+        {colorKeys.map((k) => (
           <div key={k} className="team-details-modal-row">
-            <span className="team-details-modal-label">{k}</span>
-            <input 
+            <span className="team-details-modal-label">{LEGEND_LABELS[k] || k}</span>
+            <input
               type="color"
               value={markerColors[k]?.fill ?? markerColors[k]}
-              onChange={(e)=>{
-                const v=e.target.value;
-                setMarkerColors(p=>({
+              onChange={(e) => {
+                const v = e.target.value;
+                setMarkerColors(p => ({
                   ...p,
-                  [k]: typeof p[k]==="object" ? {...p[k],fill:v} : v
+                  [k]: typeof p[k] === 'object' ? { ...p[k], fill: v } : v
                 }));
               }}
             />
@@ -131,26 +143,16 @@ function SettingsModal({
       <div className="team-details-modal-actions">
         <button
           className="StyledButton"
-          onClick={()=>{
-            localStorage.setItem("teamDetailsActionMapping",JSON.stringify(actionMapping));
-            localStorage.setItem("teamDetailsMarkerColors",JSON.stringify(markerColors));
-            Swal.fire({
-              title: "Saved",
-              text: "Settings saved.",
-              icon: "success",
-              background: 'var(--dark-card)',
-              confirmButtonColor: 'var(--primary)',
-            });
+          onClick={() => {
+            localStorage.setItem('teamDetailsActionMapping', JSON.stringify(actionMapping));
+            localStorage.setItem('teamDetailsMarkerColors', JSON.stringify(markerColors));
+            Swal.fire({ title: 'Saved', text: 'Settings saved.', icon: 'success', background: '#1a1a2e', color: '#fff', confirmButtonColor: '#8b5cf6' });
             onRequestClose();
           }}
         >
           Save
         </button>
-        <button 
-          className="StyledButton" 
-          style={{ background: 'var(--gray-light)' }}
-          onClick={onRequestClose}
-        >
+        <button className="StyledButton" style={{ background: 'var(--gray-light)' }} onClick={onRequestClose}>
           Close
         </button>
       </div>
@@ -158,414 +160,322 @@ function SettingsModal({
   );
 }
 
-/* ─── Render‑type helper ───────────────────────────────────────────── */
+/* ─── Render-type helper (marker colour group) ───────────────────── */
 function getRenderType(raw, map) {
-  const a=(raw||"").toLowerCase().trim();
-  if(a==="offensive mark"||a==="free")return"setplayscore";
-  if(map[a])return map[a];
-  if(/miss|wide|short|post/.test(a))return"miss";
+  const a = (raw || '').toLowerCase().trim();
+  if (a === 'offensive mark' || a === 'free') return 'setplayscore';
+  if (map[a]) return map[a];
+  if (/miss|wide|short|post/.test(a)) return 'miss';
   return a;
 }
 
-function calculateTwoPointerValue(action, distanceMeters) {
-  const act = String(action || '').toLowerCase().trim();
-  if (act === 'goal' || act === 'penalty goal') return 3;
-  const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive'];
-  if (!scoringActions.some(a => act.includes(a))) return 1;
-  if (act.includes('45') || act.includes('fortyfive')) return 1;
-  return distanceMeters >= 40 ? 2 : 1;
-}
-
-/* ─── PDF helper ───────────────────────────────────────────────────── */
+/* ─── PDF helper ─────────────────────────────────────────────────── */
 async function downloadPDFHandler(setBusy, team) {
   setBusy(true);
-  try{
-    const el=document.getElementById("pdf-content");
-    if(!el)throw new Error("Nothing to export");
-    const cnv=await html2canvas(el,{scale:2});
-    const img=cnv.toDataURL("image/png");
-    const pdf=new jsPDF("l","mm","a4");
-    const W=pdf.internal.pageSize.getWidth();
-    const H=pdf.internal.pageSize.getHeight();
-    pdf.setFillColor(15, 10, 27); // Dark background matching our theme
-    pdf.rect(0,0,W,H,"F");
-    const p=pdf.getImageProperties(img);
-    pdf.addImage(img,"PNG",0,(H-(p.height*W)/p.width)/2,W,(p.height*W)/p.width);
-    pdf.setFontSize(12); 
-    pdf.setTextColor(230, 230, 250); // Light text
-    pdf.text("scorelect.com",W-40,H-10);
+  try {
+    const el = document.getElementById('pdf-content');
+    if (!el) throw new Error('Nothing to export');
+    const cnv = await html2canvas(el, { scale: 2, backgroundColor: '#0f0f1a' });
+    const img = cnv.toDataURL('image/png');
+    const pdf = new jsPDF('l', 'mm', 'a4');
+    const W = pdf.internal.pageSize.getWidth();
+    const H = pdf.internal.pageSize.getHeight();
+    pdf.setFillColor(15, 15, 26);
+    pdf.rect(0, 0, W, H, 'F');
+    const p = pdf.getImageProperties(img);
+    // Fit inside the page whichever way round the content is
+    const ratio = Math.min(W / p.width, (H - 14) / p.height);
+    const w = p.width * ratio;
+    const h = p.height * ratio;
+    pdf.addImage(img, 'PNG', (W - w) / 2, (H - 14 - h) / 2, w, h);
+    pdf.setFontSize(12);
+    pdf.setTextColor(230, 230, 250);
+    pdf.text('scorelect.com', W - 40, H - 6);
     pdf.save(`${team}_shot_map.pdf`);
-  }catch(e){ 
-    Swal.fire({
-      title: "Error",
-      text: e.message,
-      icon: "error",
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    }); 
+  } catch (e) {
+    Swal.fire({ title: 'Error', text: e.message, icon: 'error', background: '#1a1a2e', color: '#fff', confirmButtonColor: '#8b5cf6' });
   }
   setBusy(false);
 }
 
-/* ─── Main component ──────────────────────────────────────────────── */
+/* ─── Main component ─────────────────────────────────────────────── */
 export default function TeamDetails() {
   const { teamName } = useParams();
-  const { state } = useLocation();
+  const { state, key: locationKey } = useLocation();
   const navigate = useNavigate();
+  const isPhone = useIsPhone();
   const stageRef = useRef(null);
+  const pitchWrapRef = useRef(null);
   const { calibrationModel } = useCalibrationModel();
 
-  // Selection passed from the link; may be undefined on direct navigation
   const passedUserId = state?.userId || null;
   const passedGameIds = state?.gameIds || null;
 
-  /* state */
-  const [markerColors,setMarkerColors]=useState(
-    JSON.parse(localStorage.getItem("teamDetailsMarkerColors")||"null")||fallbackColors
-  );
-  const [actionMapping,setActionMapping]=useState(
-    JSON.parse(localStorage.getItem("teamDetailsActionMapping")||"null")||defaultMapping
-  );
-  const [allShots,setAllShots]=useState([]);
-  const [shotsData,setShotsData]=useState([]);
-  const [agg,setAgg]=useState({});
-  const [filterOpt,setFilterOpt]=useState({players:[],actions:[]});
-  const [applied,setApplied]=useState({player:"",action:""});
-  const [selected,setSelected]=useState(null);
-  const [showSettings,setShowSettings]=useState(false);
-  const [busy,setBusy]=useState(false);
-  const [loading,setLoading]=useState(true);
-  const [error,setError]=useState(null);
+  const [markerColors, setMarkerColors] = useState(() => readStored('teamDetailsMarkerColors', fallbackColors));
+  const [actionMapping, setActionMapping] = useState(() => readStored('teamDetailsActionMapping', defaultMapping));
+  const [teamShots, setTeamShots] = useState([]);
+  const [player, setPlayer] = useState('');
+  const [action, setAction] = useState('');
+  const [show, setShow] = useState('all');
+  const [selected, setSelected] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [pitchScale, setPitchScale] = useState(1);
 
-  /* scales */
-  const xScale=canvas.width/pitchW;
-  const yScale=canvas.height/pitchH;
-
-  /* filtered list */
-  const filtered=useMemo(()=>shotsData.filter(s=>{
-    const pOK=applied.player ? (s.playerName||"").toLowerCase().includes(applied.player.toLowerCase()):true;
-    const aOK=applied.action ? (s.action||"").toLowerCase().includes(applied.action.toLowerCase()):true;
-    return pOK&&aOK;
-  }),[shotsData,applied]);
-
-  /* dynamic colours */
-  const dynamic=useMemo(()=>({
-    goal:markerColors.goal,
-    point:markerColors.point,
-    miss:markerColors.miss,
-    setplayscore:{ fill:markerColors.setplayscore, stroke:"white" },
-    setplaymiss:{ fill:markerColors.setplaymiss, stroke:"white" },
-    "penalty goal":markerColors["penalty goal"],
-    blocked:markerColors.blocked
-  }),[markerColors]);
-
-  const legendColors=useMemo(()=>({
-    goal:dynamic.goal,
-    point:dynamic.point,
-    miss:dynamic.miss,
-    setplayscore:dynamic.setplayscore.fill,
-    setplaymiss:dynamic.setplaymiss.fill,
-    "penalty goal":dynamic["penalty goal"],
-    blocked:dynamic.blocked
-  }),[dynamic]);
-
-  /* ───── Fetch & prep shots */
+  /* ───── Fetch once per team / selection (settings changes no longer refetch) */
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         setLoading(true);
-
-        // Resolve which user's games to read
-        let userId = passedUserId;
-        if (!userId) {
-          // Fallback: public config
-          const cfgSnap = await getDoc(doc(firestore, 'config/publicDataset'));
-          userId = cfgSnap.exists() ? (cfgSnap.data().userId || 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2') : 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2';
-        }
-
-        // Resolve which game docs to read
-        let gameIds = passedGameIds;
-        if (!gameIds || gameIds.length === 0) {
-          // Fallback: all games in that user's collection
-          const gamesSnap = await getDocs(collection(firestore, `savedGames/${userId}/games`));
-          gameIds = gamesSnap.docs.map(d => d.id);
-        }
-
-        // Fetch each game doc and combine, enriching each shot like TeamDataGAA does
-        const list = [];
-        for (const gameId of gameIds) {
-          const gSnap = await getDoc(doc(firestore, `savedGames/${userId}/games/${gameId}`));
-          if (gSnap.exists()) {
-            const data = gSnap.data();
-            const gd = data.gameData || [];
-            const arr = Array.isArray(gd) ? gd : Object.values(gd);
-            arr.forEach(item => list.push({
-              ...item,
-              gameName: data.gameName || gameId,
-              matchDate: data.matchDate || null,
-              gameId,
-            }));
-          }
-        }
-
-        setAllShots(list);
-
-        const mine = list.filter(s => (s.team || '').toLowerCase() === teamName.toLowerCase());
-        if (!mine.length) {
-          Swal.fire({
-            title: 'No Data',
-            text: `No shots for ${teamName}`,
-            icon: 'info',
-            background: 'var(--dark-card)',
-            confirmButtonColor: 'var(--primary)',
-          }).then(() => navigate(-1));
-          return;
-        }
-
-        // Build display objects — distance from the model's own features
-        const prepared = mine.map(s => {
-          const feats = _engineerFeatures(s);
-          return {
-            ...s,
-            distMeters: feats.Shot_Distance,
-            renderType: getRenderType(s.action, actionMapping),
-          };
-        });
-        setShotsData(prepared);
+        const src = await resolveSource({ userId: passedUserId, gameIds: passedGameIds });
+        const all = await loadShots(src.userId, src.gameIds);
+        if (cancelled) return;
+        const mine = all.filter(s => (s.team || '').toLowerCase() === String(teamName || '').toLowerCase());
+        setTeamShots(mine);
       } catch (e) {
-        setError(e.message);
+        if (!cancelled) setError(e.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
-  }, [teamName, navigate, actionMapping, passedUserId, passedGameIds]);
+    return () => { cancelled = true; };
+  }, [teamName, passedUserId, passedGameIds]);
 
-  /* build dropdown opts */
-  useEffect(()=>{
-    const players=new Set(), actions=new Set();
-    shotsData.forEach(s=>{
-      if(s.playerName)players.add(s.playerName);
-      if(s.action) actions.add(s.action);
-    });
-    setFilterOpt({players:Array.from(players),actions:Array.from(actions)});
-  },[shotsData]);
+  /* ───── Each shot evaluated once (shared rules) */
+  const evaluated = useMemo(
+    () => teamShots.map(s => ({ shot: s, ev: evaluateShot(s, calibrationModel) })),
+    [teamShots, calibrationModel]
+  );
 
-  /* aggregate stats per team */
+  /* ───── Display objects; recomputed (not refetched) when the mapping changes */
+  const prepared = useMemo(() => evaluated.map(({ shot, ev }) => {
+    let distMeters = ev.dist;
+    try { distMeters = _engineerFeatures(shot).Shot_Distance; } catch { /* keep shared distance */ }
+    return { ...shot, distMeters, renderType: getRenderType(shot.action, actionMapping), _ev: ev };
+  }), [evaluated, actionMapping]);
+
+  /* ───── Filter options */
+  const playerOptions = useMemo(() => {
+    const set = new Set();
+    teamShots.forEach(s => { const n = String(s.playerName || '').trim(); if (n) set.add(n); });
+    return Array.from(set).sort();
+  }, [teamShots]);
+
+  const actionOptions = useMemo(() => {
+    const set = new Set();
+    teamShots.forEach(s => { if (s.action) set.add(s.action); });
+    return Array.from(set).sort();
+  }, [teamShots]);
+
+  /* ───── Filtered shots */
+  const filtered = useMemo(() => prepared.filter(s => {
+    if (player && String(s.playerName || '').trim() !== player) return false;
+    if (action && s.action !== action) return false;
+    const ev = s._ev;
+    if (show === 'scores' && !ev.scored) return false;
+    if (show === 'misses' && !ev.miss) return false;
+    if (show === 'goals' && !ev.isGoalAttempt) return false;
+    if (show === 'placed' && !ev.isPlaced) return false;
+    return true;
+  }), [prepared, player, action, show]);
+
+  const filtersActive = !!player || !!action || show !== 'all';
+  const resetFilters = () => { setPlayer(''); setAction(''); setShow('all'); };
+
+  /* ───── Stats follow the filters */
+  const stats = useMemo(() => {
+    const t = totalsFor(filtered, calibrationModel);
+    const count = (test) => filtered.filter(s => test(s._ev.act)).length;
+    const countScored = (test) => filtered.filter(s => test(s._ev.act) && s._ev.scored).length;
+    const isFree = (a) => a.includes('free');
+    const isMark = (a) => a.includes('offensive mark');
+    const is45 = (a) => a.includes('45') || a.includes('fortyfive');
+    return {
+      ...t,
+      frees: count(isFree), freesScored: countScored(isFree),
+      marks: count(isMark), marksScored: countScored(isMark),
+      fortyFives: count(is45), fortyFivesScored: countScored(is45),
+    };
+  }, [filtered, calibrationModel]);
+
+  const gamesAll = useMemo(() => new Set(teamShots.map(matchKey)).size, [teamShots]);
+
+  /* ───── Colours */
+  const dynamic = useMemo(() => ({
+    goal: markerColors.goal,
+    point: markerColors.point,
+    miss: markerColors.miss,
+    setplayscore: { fill: markerColors.setplayscore, stroke: 'white' },
+    setplaymiss: { fill: markerColors.setplaymiss, stroke: 'white' },
+    'penalty goal': markerColors['penalty goal'],
+    blocked: markerColors.blocked
+  }), [markerColors]);
+
+  const legend = useMemo(() => Object.keys(LEGEND_LABELS).map(k => {
+    const c = markerColors[k];
+    const fill = typeof c === 'object' ? c.fill : c;
+    return { key: k, label: LEGEND_LABELS[k], fill, ring: k === 'setplayscore' || k === 'setplaymiss' };
+  }), [markerColors]);
+
+  /* ───── Pitch fits its box (phone and narrow laptops) */
+  const measure = useCallback(() => {
+    const el = pitchWrapRef.current;
+    if (!el) return;
+    const available = el.clientWidth;
+    if (!available) return;
+    setPitchScale(Math.max(0.4, Math.min(1, available / HALF_W)));
+  }, []);
+
   useEffect(() => {
-    if (!allShots.length) return;
-    const out = {};
+    measure();
+    const el = pitchWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure, loading]);
 
-    allShots.forEach(s => {
-      const tm = s.team || 'Unknown';
-      const act = (s.action || '').toString().toLowerCase().trim();
+  const goBack = () => {
+    if (locationKey && locationKey !== 'default') navigate(-1);
+    else navigate('/team-data-gaa');
+  };
 
-      if (!out[tm]) out[tm] = {
-        points: 0, twoPointers: 0, goals: 0, misses: 0,
-        totalShots: 0, successfulShots: 0,
-        frees: 0, freesScored: 0, fortyFives: 0, fortyFivesScored: 0,
-        offensiveMarks: 0, offensiveMarksScored: 0,
-        expectedPoints: 0, expectedGoals: 0,
-      };
-      const rec = out[tm];
-      rec.totalShots++;
-
-      const feats = _engineerFeatures(s);
-      const dist = feats.Shot_Distance;
-
-      const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive', 'goal', 'penalty goal'];
-      const isScoring = scoringActions.some(a => act.includes(a));
-      const isMiss = /miss|wide|short|blocked|post/.test(act);
-      const isGoalAttempt = act.includes('goal');
-
-      // Expected values
-      if (!isGoalAttempt) {
-        const twoPt = calculateTwoPointerValue(act, dist);
-        rec.expectedPoints += calculateXP(s, null, calibrationModel) * twoPt;
-      } else {
-        rec.expectedGoals += calculateXG(s, null, calibrationModel);
-      }
-
-      // Actual outcomes
-      if (act.includes('goal') && !isMiss) {
-        rec.goals++; rec.successfulShots++;
-      } else if (isScoring && !isMiss && !act.includes('goal')) {
-        const val = calculateTwoPointerValue(act, dist);
-        rec.points += val;
-        rec.successfulShots++;
-        if (val === 2) rec.twoPointers++;
-        if (act === 'free') rec.freesScored++;
-        else if (act === 'offensive mark') rec.offensiveMarksScored++;
-        else if (act === '45' || act === 'fortyfive') rec.fortyFivesScored++;
-      } else if (isMiss) {
-        rec.misses++;
-      }
-
-      // Attempt counts
-      if (act.includes('free')) rec.frees++;
-      if (act.includes('offensive mark')) rec.offensiveMarks++;
-      if (act.includes('45') || act.includes('fortyfive')) rec.fortyFives++;
-    });
-
-    setAgg(out);
-  }, [allShots, calibrationModel]);
-
-  /* shot‑details modal body */
+  /* ───── Shot details */
   function shotDetails() {
-    if(!selected) return null;
-    const cat=getShotCategory(selected.action);
-    const isGoal = cat === 'goal';
-    const dist = typeof selected.distMeters === 'number' ? selected.distMeters.toFixed(1) : 'N/A';
-    const twoPt = calculateTwoPointerValue(selected.action, selected.distMeters || 0);
-    const xVal = isGoal
-      ? calculateXG(selected, null, calibrationModel)
-      : calculateXP(selected, null, calibrationModel) * twoPt;
+    if (!selected) return null;
+    const ev = selected._ev || evaluateShot(selected, calibrationModel);
+    const cat = getShotCategory(selected.action);
+    const rows = [
+      ['Player', selected.playerName || 'N/A'],
+      ['Action', selected.action || 'N/A'],
+      ['Category', cat],
+      ['Distance', `${ev.dist.toFixed(1)} m`],
+      ['2-point zone', ev.twoPtZone ? 'Yes' : 'No'],
+      ['Foot', selected.foot || 'N/A'],
+      ['Pressure', selected.pressure || 'N/A'],
+      ['Position', selected.position || 'N/A'],
+      [ev.isGoalAttempt ? 'xG' : 'xP', (ev.isGoalAttempt ? ev.xG : ev.xP).toFixed(2)],
+      ['Worth', ev.value ? `${ev.value} ${ev.value === 1 ? 'point' : 'points'}` : 'No score'],
+    ];
     return (
       <div className="team-details-modal-body">
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Action:</span>
-          <span className="team-details-modal-value">{selected.action}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Category:</span>
-          <span className="team-details-modal-value">{cat}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Distance (m):</span>
-          <span className="team-details-modal-value">{dist}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Foot:</span>
-          <span className="team-details-modal-value">{selected.foot||"N/A"}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Pressure:</span>
-          <span className="team-details-modal-value">{selected.pressure||"N/A"}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">Position:</span>
-          <span className="team-details-modal-value">{selected.position||"N/A"}</span>
-        </div>
-        <div className="team-details-modal-row">
-          <span className="team-details-modal-label">{isGoal ? "xG" : "xP"}:</span>
-          <span className="team-details-modal-value">
-            {typeof xVal === "number" ? xVal.toFixed(2) : "N/A"}
-          </span>
-        </div>
+        {rows.map(([label, value]) => (
+          <div key={label} className="team-details-modal-row">
+            <span className="team-details-modal-label">{label}</span>
+            <span className="team-details-modal-value">{value}</span>
+          </div>
+        ))}
       </div>
     );
   }
 
-  /* ─── conditional UI guards */
-  if(loading) return (
-    <div className="PageContainer">
-      <div className="team-details-loading">
-        <div className="team-details-spinner"></div>
-        <p>Loading team data...</p>
-      </div>
-    </div>
-  );
-  
-  if(error) return (
-    <div className="PageContainer">
-      <div className="team-details-error">{error}</div>
-    </div>
-  );
-  
-  if(!filtered.length) return (
-    <div className="PageContainer">
-      <div className="team-details-error">No shots match the current filter criteria.</div>
-    </div>
+  const page = (children) => (
+    <div className={`tp-page ${isPhone ? 'is-phone' : ''}`}>{children}</div>
   );
 
-  /* ─── MAIN JSX ───────────────────────────────────────────────────── */
-  return (
-    <div className="PageContainer">
-      <h2 className="Title">{teamName} Shot Analysis</h2>
+  if (loading) return page(<div className="tp-loading"><div className="tp-spinner" /><p>Loading team data…</p></div>);
+  if (error) return page(<div className="tp-error">{error}</div>);
+  if (!teamShots.length) {
+    return page(
+      <>
+        <button type="button" className="tp-back" onClick={goBack}>‹ Team Data</button>
+        <div className="tp-error">No shots found for {teamName}.</div>
+      </>
+    );
+  }
 
-      {/* filters & controls */}
-      <div className="Section">
-        <div className="FiltersContainer">
-          {/* player */}
-          <div>
-            <label className="FilterLabel" htmlFor="ply">
-              <FaUser style={{ marginRight: '0.5rem' }} /> Player:
-            </label>
-            <select 
-              id="ply" 
-              className="Select"
-              value={applied.player}
-              onChange={e=>setApplied({...applied,player:e.target.value})}
-            >
-              <option value="">All Players</option>
-              {filterOpt.players.map(p=>(
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-          </div>
-          
-          {/* action */}
-          <div>
-            <label className="FilterLabel" htmlFor="act">
-              <FaFilter style={{ marginRight: '0.5rem' }} /> Action:
-            </label>
-            <select 
-              id="act" 
-              className="Select"
-              value={applied.action}
-              onChange={e=>setApplied({...applied,action:e.target.value})}
-            >
-              <option value="">All Actions</option>
-              {filterOpt.actions.map(a=>(
-                <option key={a} value={a}>{a}</option>
-              ))}
-            </select>
-          </div>
-          
-          {/* export */}
-          <button 
-            className="StyledButton"
-            onClick={()=>downloadPDFHandler(setBusy,teamName)}
-          >
-            {busy ? "Downloading..." : (
-              <><FaDownload style={{ marginRight: '0.5rem' }} /> Download PDF</>
-            )}
-          </button>
-          
-          {/* gear */}
-          <div className="GearBox">
-            <button 
-              className="GearButton" 
-              title="Settings" 
-              onClick={()=>setShowSettings(true)}
-            >
-              <FaCog />
-            </button>
-          </div>
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}% scored` : 'none');
+  const signed = (n) => `${n > 0 ? '+' : ''}${n.toFixed(1)}`;
+  const toneClass = (n) => (n > 0.05 ? 'up' : n < -0.05 ? 'down' : '');
+
+  const tiles = [
+    { label: 'Score', value: stats.score, sub: `${signed(stats.diff)} vs xScore ${stats.xScore.toFixed(1)}`, tone: toneClass(stats.diff) },
+    { label: 'Shots', value: stats.totalShots, sub: `${(stats.totalShots / (stats.games || 1)).toFixed(1)} per game` },
+    { label: 'Points', value: stats.points, sub: `xP ${stats.xPoints.toFixed(1)}`, tone: toneClass(stats.points - stats.xPoints), toneValue: true },
+    { label: 'Goals', value: stats.goals, sub: `xG ${stats.xGoals.toFixed(1)}`, tone: toneClass(stats.goals - stats.xGoals), toneValue: true },
+    { label: 'Scored', value: stats.scored, sub: `${stats.accuracy.toFixed(0)}% accuracy` },
+    { label: '2-pointers', value: stats.twoPointers, sub: 'outside the arc' },
+    { label: 'Misses', value: stats.misses, sub: 'wide, short, post, blocked' },
+    { label: 'Frees', value: `${stats.freesScored}/${stats.frees}`, sub: pct(stats.freesScored, stats.frees) },
+    { label: 'Marks', value: `${stats.marksScored}/${stats.marks}`, sub: pct(stats.marksScored, stats.marks) },
+    { label: '45s', value: `${stats.fortyFivesScored}/${stats.fortyFives}`, sub: pct(stats.fortyFivesScored, stats.fortyFives) },
+  ];
+
+  const stageW = HALF_W * pitchScale;
+  const stageH = HALF_H * pitchScale;
+
+  return page(
+    <>
+      <header className="tp-head">
+        <div className="tp-head-main">
+          <button type="button" className="tp-back" onClick={goBack}>‹ Team Data</button>
+          <h1>{teamName} <span>shot map · {gamesAll} {gamesAll === 1 ? 'game' : 'games'}</span></h1>
         </div>
-      </div>
+        <div className="tp-head-actions">
+          <button type="button" className="tp-btn" onClick={() => downloadPDFHandler(setBusy, teamName)} disabled={busy} aria-label="Download PDF">
+            <FaDownload />{!isPhone && (busy ? 'Preparing…' : 'Download PDF')}
+          </button>
+          <button type="button" className="tp-btn is-icon" onClick={() => setShowSettings(true)} aria-label="Colours and settings">
+            <FaCog />
+          </button>
+        </div>
+      </header>
 
-      {/* pitch & stats */}
-      <div className="Section" id="pdf-content">
-        <div className="PdfContentWrapper">
-          <div className="PitchAndStatsContainer">
-            {/* Konva half‑pitch */}
-            <div className="stage-pitch-container">
-              <Stage 
-                ref={stageRef}
-                width={xScale*(pitchW/2)}
-                height={yScale*pitchH}
-                style={{ 
-                  border: "1px solid var(--primary)",
-                  borderRadius: "var(--radius-md)",
-                  background: "var(--dark)"
-                }}
-              >
+      <section className="tp-filterbar" aria-label="Filters">
+        <label className="tp-field">
+          <span>Player</span>
+          <select value={player} onChange={e => setPlayer(e.target.value)}>
+            <option value="">All players</option>
+            {playerOptions.map(p => <option key={p} value={p}>{p}</option>)}
+          </select>
+        </label>
+
+        {isPhone ? (
+          <label className="tp-field">
+            <span>Show</span>
+            <select value={show} onChange={e => setShow(e.target.value)}>
+              {SHOW_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </label>
+        ) : (
+          <div className="tp-field">
+            <span>Show</span>
+            <div className="tp-seg" role="group" aria-label="Show">
+              {SHOW_OPTIONS.map(([v, l]) => (
+                <button key={v} type="button" className={show === v ? 'active' : ''} onClick={() => setShow(v)}>{l}</button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <label className="tp-field tp-field-action">
+          <span>Action</span>
+          <select value={action} onChange={e => setAction(e.target.value)}>
+            <option value="">Any action</option>
+            {actionOptions.map(a => <option key={a} value={a}>{a}</option>)}
+          </select>
+        </label>
+
+        <div className="tp-filter-status">
+          <span>Showing {filtered.length} of {teamShots.length} shots</span>
+          {filtersActive && <button type="button" onClick={resetFilters}>Reset</button>}
+        </div>
+      </section>
+
+      <div className="tp-details-body" id="pdf-content">
+        <section className="tp-panel tp-pitch-panel" aria-label="Shot map">
+          <div className="tp-pitch-wrap" ref={pitchWrapRef}>
+            <div className="tp-pitch" style={{ width: stageW, height: stageH }}>
+              <Stage ref={stageRef} width={stageW} height={stageH} scaleX={pitchScale} scaleY={pitchScale}>
                 {renderGAAPitch({
                   canvasSizeMain: canvas,
-                  pitchColorState: "var(--dark)",
-                  lightStripeColorState: "#228B22",
-                  darkStripeColorState: "#006400",
-                  lineColorState: "#fff",
+                  pitchColorState: 'var(--dark)',
+                  lightStripeColorState: '#228B22',
+                  darkStripeColorState: '#006400',
+                  lineColorState: '#fff',
                   xScale, yScale
                 })}
                 {renderOneSidePitchShots({
@@ -578,65 +488,69 @@ export default function TeamDetails() {
                   goalY,
                   actionMapping
                 })}
-                {renderLegendOneSideShots(
-                  legendColors,
-                  xScale*(pitchW/2),
-                  yScale*pitchH
-                )}
               </Stage>
-            </div>
-
-            {/* stats card */}
-            <div className="StatsCard">
-              <h3 className="StatsHeading">{teamName} Stats</h3>
-              <p className="StatItem"><strong>Total Shots:</strong> {agg[teamName]?.totalShots || 0}</p>
-              <p className="StatItem"><strong>Successful:</strong> {agg[teamName]?.successfulShots || 0}</p>
-              <p className="StatItem"><strong>Points:</strong> {agg[teamName]?.points || 0}</p>
-              <p className="StatItem"><strong>xP:</strong> {(agg[teamName]?.expectedPoints || 0).toFixed(2)}</p>
-              <p className="StatItem"><strong>Goals:</strong> {agg[teamName]?.goals || 0}</p>
-              <p className="StatItem"><strong>xG:</strong> {(agg[teamName]?.expectedGoals || 0).toFixed(2)}</p>
-              <p className="StatItem"><strong>Two-Pointers:</strong> {agg[teamName]?.twoPointers || 0}</p>
-              <p className="StatItem"><strong>Misses:</strong> {agg[teamName]?.misses || 0}</p>
-              <p className="StatItem"><strong>Off. Marks:</strong> {agg[teamName]?.offensiveMarks || 0} ({agg[teamName]?.offensiveMarksScored || 0} scored)</p>
-              <p className="StatItem"><strong>Frees:</strong> {agg[teamName]?.frees || 0} ({agg[teamName]?.freesScored || 0} scored)</p>
-              <p className="StatItem"><strong>45s:</strong> {agg[teamName]?.fortyFives || 0} ({agg[teamName]?.fortyFivesScored || 0} scored)</p>
+              {filtered.length === 0 && (
+                <div className="tp-pitch-empty" role="status">
+                  <p>No shots match these filters</p>
+                  <button type="button" onClick={resetFilters}>Reset filters</button>
+                </div>
+              )}
             </div>
           </div>
-        </div>
+          <div className="tp-map-legend">
+            {legend.map(l => (
+              <span key={l.key}>
+                <i style={{ background: l.fill, boxShadow: l.ring ? '0 0 0 2px #fff inset' : undefined }} />
+                {l.label}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        <section className="tp-stats" aria-label={`${teamName} stats`}>
+          <div className="tp-stats-head">
+            <h3>{player || teamName} stats</h3>
+            <span>{filtersActive ? 'Follows your filters' : 'All shots'} · {isPhone ? 'tap' : 'click'} a shot for details</span>
+          </div>
+          <div className="tp-tiles">
+            {tiles.map(t => (
+              <div key={t.label} className="tp-tile">
+                <span className="tp-card-label">{t.label}</span>
+                <span className={`tp-tile-value ${t.toneValue ? t.tone : ''}`}>{t.value}</span>
+                <span className={`tp-card-sub ${t.toneValue ? '' : (t.tone || '')}`}>{t.sub}</span>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
 
-      {/* shot details */}
       {selected && (
-        <Modal 
-          isOpen={true} 
-          onRequestClose={()=>setSelected(null)}
-          className="team-details-modal-content"
-          overlayClassName="team-details-modal-overlay"
-          contentLabel="Shot Details"
+        <Modal
+          isOpen
+          onRequestClose={() => setSelected(null)}
+          className={`team-details-modal-content ${isPhone ? 'tp-sheet' : ''}`}
+          overlayClassName={`team-details-modal-overlay ${isPhone ? 'tp-sheet-overlay' : ''}`}
+          contentLabel="Shot details"
         >
-          <h2 className="team-details-modal-title">Shot Details</h2>
+          <h2 className="team-details-modal-title">Shot details</h2>
           {shotDetails()}
           <div className="team-details-modal-actions">
-            <button 
-              className="StyledButton" 
-              style={{ background: 'var(--gray-light)' }}
-              onClick={()=>setSelected(null)}
-            >
+            <button className="StyledButton" style={{ background: 'var(--gray-light)' }} onClick={() => setSelected(null)}>
               Close
             </button>
           </div>
         </Modal>
       )}
 
-      {/* settings */}
       <SettingsModal
         isOpen={showSettings}
-        onRequestClose={()=>setShowSettings(false)}
+        onRequestClose={() => setShowSettings(false)}
         actionMapping={actionMapping}
         setActionMapping={setActionMapping}
         markerColors={markerColors}
         setMarkerColors={setMarkerColors}
+        isPhone={isPhone}
       />
-    </div>
+    </>
   );
 }

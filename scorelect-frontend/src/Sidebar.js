@@ -78,6 +78,23 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     fetchPermissions();
   }, []);
 
+  // Make sure phones lay the page out at their real width. Without this tag
+  // a phone draws the page about 800-980px wide and shrinks it, so everything
+  // looks tiny. (Also add the same tag to public/index.html.)
+  useEffect(() => {
+    const wanted = 'width=device-width, initial-scale=1, viewport-fit=cover';
+    let meta = document.querySelector('meta[name="viewport"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.setAttribute('name', 'viewport');
+      document.head.appendChild(meta);
+    }
+    if (meta.getAttribute('content') !== wanted) {
+      meta.setAttribute('content', wanted);
+      setIsPhone(isPhoneScreen());
+    }
+  }, []);
+
   // Track phone vs laptop
   useEffect(() => {
     const handleResize = () => setIsPhone(isPhoneScreen());

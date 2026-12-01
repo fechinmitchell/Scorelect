@@ -1,55 +1,90 @@
-import React, { useEffect, useState, useMemo } from 'react';
+// src/components/TeamTrends.js
+// Match-by-match trends for a team or one player.
+// Numbers use the same rules as Player Data (components/shotScoring.js).
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { doc, getDoc, getDocs, collection } from 'firebase/firestore';
-import { firestore } from '../firebase';
-import Swal from 'sweetalert2';
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
+  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from 'recharts';
-import { useCalibrationModel, calculateXP, calculateXG, _engineerFeatures } from './Model2026';
-import './TeamDetails.css';
+import { useCalibrationModel } from './Model2026';
+import {
+  evaluateShot, emptyTotals, addToTotals, finishTotals, totalsFor,
+  matchKey, playerNameOf, teamOf, matchesYear, matchesShotType,
+  opponentOf, resolveSource, loadShots,
+} from './shotScoring';
+import useIsPhone from './useIsPhone';
+import './TeamPages.css';
 
-const ARC_CUTOFF = 20;
-
-const twoPointValue = (action, distMeters, fromEndline) => {
-  const act = String(action || '').toLowerCase().trim();
-  if (act === 'goal' || act === 'penalty goal') return 3;
-  if (/miss|wide|short|blocked|post/.test(act)) return 0;
-  const scoring = ['point', 'free', 'offensive mark', '45', 'fortyfive'];
-  if (!scoring.some(a => act.includes(a))) return 0;
-  if (act.includes('45') || act.includes('fortyfive')) return 1;
-  return (distMeters >= 40 && fromEndline >= ARC_CUTOFF) ? 2 : 1;
-};
-
-function formatFixture(raw = '') {
-  return String(raw)
-    .split('_')
-    .filter(Boolean)
-    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(' v ');
-}
-
-function getMatchTeams(gameName = '') {
-  const parts = String(gameName).split('_');
-  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : gameName;
-}
-
-// Every metric the chart can plot
-const METRICS = [
-  { key: 'xPoints',     label: 'xP',           colour: '#00b7ff' },
-  { key: 'points',      label: 'Points',       colour: '#ffffff' },
-  { key: 'xGoals',      label: 'xG',           colour: '#ffd900' },
-  { key: 'goals',       label: 'Goals',        colour: '#00ff6e' },
-  { key: 'twoPointers', label: 'Two-Pointers', colour: '#ff6600' },
-  { key: 'misses',      label: 'Misses',       colour: '#FF4136' },
-  { key: 'totalShots',  label: 'Total Shots',  colour: '#9254de' },
-  { key: 'xScore',      label: 'xScore',       colour: '#00ffee' },
-  { key: 'totalScore',  label: 'Total Score',  colour: '#71705c' },
+// Each view compares an actual line (solid) with its expected line (dashed)
+const VIEWS = [
+  { id: 'score', label: 'Score vs xScore', short: 'Score', lines: [
+    { key: 'score', label: 'Score', colour: '#a78bfa' },
+    { key: 'xScore', label: 'xScore (expected)', colour: '#9a9ab8', dashed: true },
+  ] },
+  { id: 'points', label: 'Points vs xP', short: 'Points', lines: [
+    { key: 'points', label: 'Points', colour: '#60a5fa' },
+    { key: 'xPoints', label: 'xP (expected)', colour: '#9a9ab8', dashed: true },
+  ] },
+  { id: 'goals', label: 'Goals vs xG', short: 'Goals', lines: [
+    { key: 'goals', label: 'Goals', colour: '#4ade80' },
+    { key: 'xGoals', label: 'xG (expected)', colour: '#9a9ab8', dashed: true },
+  ] },
+  { id: 'shots', label: 'Shots', short: 'Shots', lines: [
+    { key: 'totalShots', label: 'Shots', colour: '#fbbf24' },
+    { key: 'scored', label: 'Scored', colour: '#4ade80' },
+    { key: 'misses', label: 'Misses', colour: '#ff6b6b', dashed: true },
+  ] },
 ];
 
+const SHOT_TYPE_LABEL = { play: 'From play', placed: 'Placed balls' };
+
+const signed = (n, d = 1) => `${n > 0 ? '+' : ''}${n.toFixed(d)}`;
+const tone = (n) => (n > 0.05 ? 'up' : n < -0.05 ? 'down' : 'flat');
+
+function ChevronLeft() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+      <path d="m15 6-6 6 6 6" />
+    </svg>
+  );
+}
+
+// X-axis label: "v Cork" with the date underneath (phone: short opponent only)
+function MatchTick({ x, y, payload, rows, compact }) {
+  const row = rows[payload.index];
+  if (!row) return null;
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text x={0} y={0} dy={14} textAnchor="middle" fill="#d4d4dc" fontSize={compact ? 11 : 12}>
+        {compact ? row.opponent.slice(0, 3).toUpperCase() : `v ${row.opponent}`}
+      </text>
+      {!compact && (
+        <text x={0} y={0} dy={30} textAnchor="middle" fill="#8a8a96" fontSize={11}>{row.dateLabel}</text>
+      )}
+    </g>
+  );
+}
+
+function ChartTooltip({ active, payload, view }) {
+  if (!active || !payload || !payload.length) return null;
+  const row = payload[0].payload;
+  return (
+    <div className="tp-tooltip">
+      <strong>v {row.opponent}</strong>
+      <span>{row.dateLabel || 'No date'} · {row.totalShots} shots</span>
+      {view.lines.map(l => (
+        <span key={l.key} className="tp-tooltip-row">
+          <i style={{ background: l.colour }} />{l.label}: <b>{Number(row[l.key]).toFixed(l.key.startsWith('x') ? 1 : 0)}</b>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export default function TeamTrends() {
-  const { state } = useLocation();
+  const { state, key: locationKey } = useLocation();
   const navigate = useNavigate();
+  const isPhone = useIsPhone();
   const { calibrationModel } = useCalibrationModel();
 
   const [allShots, setAllShots] = useState([]);
@@ -57,58 +92,34 @@ export default function TeamTrends() {
   const [error, setError] = useState(null);
   const [selectedTeam, setSelectedTeam] = useState(state?.teamName || '');
   const [selectedPlayer, setSelectedPlayer] = useState(state?.playerName || '');
-  const [activeMetrics, setActiveMetrics] = useState(['points', 'xPoints', 'goals']);
+  const [viewId, setViewId] = useState('score');
+  // Player Data's year / shot-type filters come across so the totals match its row
+  const [year, setYear] = useState(state?.year || 'All');
+  const [shotType, setShotType] = useState(state?.shotType || 'all');
 
   const passedUserId = state?.userId || null;
   const passedGameIds = state?.gameIds || null;
 
-  // Fetch — same source as TeamDetails
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         setLoading(true);
-
-        let userId = passedUserId;
-        if (!userId) {
-          const cfgSnap = await getDoc(doc(firestore, 'config/publicDataset'));
-          userId = cfgSnap.exists()
-            ? (cfgSnap.data().userId || 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2')
-            : 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2';
-        }
-
-        let gameIds = passedGameIds;
-        if (!gameIds || gameIds.length === 0) {
-          const gamesSnap = await getDocs(collection(firestore, `savedGames/${userId}/games`));
-          gameIds = gamesSnap.docs.map(d => d.id);
-        }
-
-        const list = [];
-        for (const gameId of gameIds) {
-          const gSnap = await getDoc(doc(firestore, `savedGames/${userId}/games/${gameId}`));
-          if (!gSnap.exists()) continue;
-          const data = gSnap.data();
-          const gd = data.gameData || [];
-          const arr = Array.isArray(gd) ? gd : Object.values(gd);
-          arr.forEach(item => list.push({
-            ...item,
-            gameName: data.gameName || gameId,
-            matchDate: data.matchDate || null,
-            gameId,
-          }));
-        }
-
-        setAllShots(list);
+        const src = await resolveSource({ userId: passedUserId, gameIds: passedGameIds });
+        const shots = await loadShots(src.userId, src.gameIds);
+        if (!cancelled) setAllShots(shots);
       } catch (e) {
-        setError(e.message);
+        if (!cancelled) setError(e.message);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [passedUserId, passedGameIds]);
 
   const teams = useMemo(() => {
     const set = new Set();
-    allShots.forEach(s => s.team && set.add(s.team));
+    allShots.forEach(s => set.add(teamOf(s)));
     return Array.from(set).sort();
   }, [allShots]);
 
@@ -116,211 +127,227 @@ export default function TeamTrends() {
     if (!selectedTeam && teams.length) setSelectedTeam(teams[0]);
   }, [teams, selectedTeam]);
 
+  // Shots for this team (and player), after Player Data's filters
+  const teamShots = useMemo(
+    () => allShots.filter(s => teamOf(s) === selectedTeam && matchesYear(s, year) && matchesShotType(s, shotType)),
+    [allShots, selectedTeam, year, shotType]
+  );
+
   const players = useMemo(() => {
-    if (!selectedTeam) return [];
     const set = new Set();
-    allShots.forEach(s => {
-      if ((s.team || '').toLowerCase() !== selectedTeam.toLowerCase()) return;
+    teamShots.forEach(s => {
       const name = String(s.playerName ?? '').trim();
       if (name) set.add(name);
     });
     return Array.from(set).sort();
-  }, [allShots, selectedTeam]);
+  }, [teamShots]);
 
-  // Clear the player when the team changes
+  const shots = useMemo(
+    () => (selectedPlayer ? teamShots.filter(s => playerNameOf(s) === selectedPlayer) : teamShots),
+    [teamShots, selectedPlayer]
+  );
 
+  const totals = useMemo(() => totalsFor(shots, calibrationModel), [shots, calibrationModel]);
 
-  // One row per match, ordered by date
-  const chartData = useMemo(() => {
-    if (!selectedTeam) return [];
-
+  // One row per match, oldest first
+  const rows = useMemo(() => {
     const byMatch = {};
-
-    allShots
-      .filter(s => (s.team || '').toLowerCase() === selectedTeam.toLowerCase())
-      .filter(s => !selectedPlayer || String(s.playerName ?? '').trim() === selectedPlayer)
-      .forEach(s => {
-        const key = `${getMatchTeams(s.gameName || '')}__${s.matchDate || ''}`;
-        if (!byMatch[key]) {
-          byMatch[key] = {
-            matchDate: s.matchDate || null,
-            label: s.matchDate
-              ? new Date(s.matchDate).toLocaleDateString('en-IE', { day: '2-digit', month: 'short' })
-              : getMatchTeams(s.gameName || 'Unknown'),
-            opponent: getMatchTeams(s.gameName || ''),
-            goals: 0, xGoals: 0, points: 0, xPoints: 0,
-            twoPointers: 0, totalShots: 0, misses: 0,
-          };
-        }
-        const r = byMatch[key];
-        const act = (s.action || '').toString().toLowerCase().trim();
-
-        const feats = _engineerFeatures(s);
-        const dist = feats.Shot_Distance;
-        const fromEndline = typeof s.x === 'number' ? Math.min(s.x, 145 - s.x) : 999;
-
-        r.totalShots++;
-
-        const isGoalAttempt = act.includes('goal');
-        if (isGoalAttempt) {
-          r.xGoals += calculateXG(s, null, calibrationModel) || 0;
-        } else {
-          const mult = (dist >= 40 && fromEndline >= ARC_CUTOFF &&
-                        !act.includes('45') && !act.includes('fortyfive')) ? 2 : 1;
-          r.xPoints += (calculateXP(s, null, calibrationModel) || 0) * mult;
-        }
-
-        const value = twoPointValue(act, dist, fromEndline);
-        if (value === 3) r.goals++;
-        else if (value === 2) { r.twoPointers++; r.points += 2; }
-        else if (value === 1) r.points += 1;
-        else r.misses++;
-      });
-
+    shots.forEach(s => {
+      const k = matchKey(s);
+      if (!byMatch[k]) {
+        byMatch[k] = {
+          key: k,
+          matchDate: s.matchDate || null,
+          dateLabel: s.matchDate
+            ? new Date(s.matchDate).toLocaleDateString('en-IE', { day: 'numeric', month: 'short' })
+            : '',
+          opponent: opponentOf(s.gameName, selectedTeam),
+          totals: emptyTotals(),
+        };
+      }
+      addToTotals(byMatch[k].totals, evaluateShot(s, calibrationModel));
+    });
     return Object.values(byMatch)
-      .map(r => ({
-        ...r,
-        xGoals: Number(r.xGoals.toFixed(2)),
-        xPoints: Number(r.xPoints.toFixed(2)),
-        xScore: Number((r.xPoints + r.xGoals * 3).toFixed(2)),
-        totalScore: r.goals * 3 + r.points,
-      }))
+      .map(r => ({ ...r, ...finishTotals(r.totals, 1) }))
       .sort((a, b) => {
         if (!a.matchDate) return 1;
         if (!b.matchDate) return -1;
         return new Date(a.matchDate) - new Date(b.matchDate);
-      });
-  }, [allShots, selectedTeam, selectedPlayer, calibrationModel]);
+      })
+      .map((r, index) => ({ ...r, index }));
+  }, [shots, selectedTeam, calibrationModel]);
 
-  const toggleMetric = (key) => {
-    setActiveMetrics(prev =>
-      prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key]
-    );
+  const view = VIEWS.find(v => v.id === viewId) || VIEWS[0];
+
+  const goBack = () => {
+    if (locationKey && locationKey !== 'default') navigate(-1);
+    else navigate('/player-data-gaa');
   };
 
-  if (loading) return (
-    <div className="PageContainer">
-      <div className="team-details-loading">
-        <div className="team-details-spinner"></div>
-        <p>Loading trend data...</p>
-      </div>
-    </div>
+  const filtersActive = year !== 'All' || shotType !== 'all';
+  const filterText = [year !== 'All' ? year : null, shotType !== 'all' ? SHOT_TYPE_LABEL[shotType] : null].filter(Boolean).join(' · ');
+
+  const page = (children) => (
+    <div className={`tp-page ${isPhone ? 'is-phone' : ''}`}>{children}</div>
   );
 
-  if (error) return (
-    <div className="PageContainer">
-      <div className="team-details-error">{error}</div>
-    </div>
-  );
+  if (loading) return page(<div className="tp-loading"><div className="tp-spinner" /><p>Loading trend data…</p></div>);
+  if (error) return page(<div className="tp-error">{error}</div>);
 
-  return (
-    <div className="PageContainer">
-      <h2 className="Title">
-        {selectedPlayer ? `${selectedPlayer} (${selectedTeam})` : (selectedTeam || 'Team')} — Trends by Match
-      </h2>
+  const title = selectedPlayer || selectedTeam || 'Team';
+  const subtitle = `${selectedPlayer ? `${selectedTeam} · ` : ''}${totals.games} ${totals.games === 1 ? 'game' : 'games'} · trends by match`;
 
-      <div className="Section">
-        <div className="FiltersContainer">
-          <div>
-            <label className="FilterLabel" htmlFor="teamSel">Team:</label>
-            <select
-              id="teamSel"
-              className="Select"
-              value={selectedTeam}
-              onChange={e => {
-                setSelectedTeam(e.target.value);
-                setSelectedPlayer('');
-              }}
-            >
+  const cards = [
+    { label: 'Score', value: totals.score, sub: `${signed(totals.diff)} vs xScore${isPhone ? '' : ` ${totals.xScore.toFixed(1)}`}`, tone: tone(totals.diff) },
+    { label: 'Points', value: totals.points, sub: `${signed(totals.points - totals.xPoints)} vs xP${isPhone ? '' : ` ${totals.xPoints.toFixed(1)}`}`, tone: tone(totals.points - totals.xPoints) },
+    { label: 'Goals', value: totals.goals, sub: `${signed(totals.goals - totals.xGoals)} vs xG${isPhone ? '' : ` ${totals.xGoals.toFixed(1)}`}`, tone: tone(totals.goals - totals.xGoals) },
+    { label: 'Shots', value: totals.totalShots, sub: isPhone
+      ? `${totals.accuracy.toFixed(0)}% accuracy`
+      : `${(totals.totalShots / (totals.games || 1)).toFixed(1)} per game · ${totals.accuracy.toFixed(0)}% accuracy` },
+  ];
+
+  const matchList = isPhone ? [...rows].reverse() : rows;
+
+  return page(
+    <>
+      <header className="tp-head">
+        <div className="tp-head-main">
+          <button type="button" className="tp-back" onClick={goBack}><ChevronLeft />Player Data</button>
+          <h1>{title} <span>{subtitle}</span></h1>
+        </div>
+        <div className="tp-selects">
+          <label className="tp-field">
+            <span>Team</span>
+            <select value={selectedTeam} onChange={e => { setSelectedTeam(e.target.value); setSelectedPlayer(''); }}>
               {teams.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
-          </div>
-          <div>
-            <label className="FilterLabel" htmlFor="playerSel">Player:</label>
-            <select
-              id="playerSel"
-              className="Select"
-              value={selectedPlayer}
-              onChange={e => setSelectedPlayer(e.target.value)}
-              disabled={players.length === 0}
-            >
-              <option value="">All Players</option>
+          </label>
+          <label className="tp-field">
+            <span>Player</span>
+            <select value={selectedPlayer} onChange={e => setSelectedPlayer(e.target.value)} disabled={players.length === 0}>
+              <option value="">All players</option>
               {players.map(p => <option key={p} value={p}>{p}</option>)}
             </select>
-          </div>
-
-          <button className="StyledButton" onClick={() => navigate(-1)}>
-            Back
-          </button>
+          </label>
         </div>
+      </header>
 
-        <div style={{ marginTop: '1rem' }}>
-          <label className="FilterLabel">Click on the Metrics to filter:</label>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '8px' }}>
-            {METRICS.map(m => {
-              const on = activeMetrics.includes(m.key);
-              return (
-                <button
-                  key={m.key}
-                  onClick={() => toggleMetric(m.key)}
-                  style={{
-                    padding: '8px 14px',
-                    minHeight: '40px',
-                    borderRadius: '8px',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    color: on ? '#0F0A1B' : '#e0e0e0',
-                    background: on ? m.colour : '#3a3a3a',
-                    border: `2px solid ${m.colour}`,
-                  }}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
-          </div>
+      {filtersActive && (
+        <div className="tp-note" role="status">
+          <span>Same filters as Player Data: <b>{filterText}</b></span>
+          <button type="button" onClick={() => { setYear('All'); setShotType('all'); }}>Show all shots</button>
         </div>
-      </div>
+      )}
 
-      <div className="Section">
-        {chartData.length === 0 ? (
-          <div className="team-details-error">No matches found for this team.</div>
-        ) : (
-          <ResponsiveContainer width="100%" height={420}>
-            <LineChart data={chartData} margin={{ top: 20, right: 30, left: 0, bottom: 20 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-              <XAxis dataKey="label" stroke="#b0b0b0" />
-              <YAxis stroke="#b0b0b0" />
-            <Tooltip
-                contentStyle={{
-                  background: '#2e2e2e',
-                  border: '1px solid #9254de',
-                  borderRadius: '8px',
-                  color: '#fff',
-                }}
-                labelFormatter={(label, payload) => {
-                  const row = payload?.[0]?.payload;
-                  const fixture = row?.opponent ? formatFixture(row.opponent) : '';
-                  return fixture ? `${fixture} — ${label}` : label;
-                }}
-              />
-              <Legend />
-              {METRICS.filter(m => activeMetrics.includes(m.key)).map(m => (
-                <Line
-                  key={m.key}
-                  type="monotone"
-                  dataKey={m.key}
-                  name={m.label}
-                  stroke={m.colour}
-                  strokeWidth={2}
-                  dot={{ r: 4 }}
-                  activeDot={{ r: 6 }}
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
-        )}
-      </div>
-    </div>
+      {rows.length === 0 ? (
+        <div className="tp-error">No matches found for this {selectedPlayer ? 'player' : 'team'}.</div>
+      ) : (
+        <>
+          <section className="tp-cards" aria-label="Totals">
+            {cards.map(c => (
+              <div key={c.label} className="tp-card">
+                <span className="tp-card-label">{c.label}</span>
+                <span className="tp-card-value">{c.value}</span>
+                <span className={`tp-card-sub ${c.tone || ''}`}>{c.sub}</span>
+              </div>
+            ))}
+          </section>
+
+          <div className="tp-trend-body">
+            <section className="tp-panel tp-chart" aria-label="Chart by match">
+              <div className="tp-panel-head">
+                {!isPhone && <h3>By match</h3>}
+                <div className={isPhone ? 'tp-chips' : 'tp-seg'} role="group" aria-label="What to plot">
+                  {VIEWS.map(v => (
+                    <button key={v.id} type="button" className={viewId === v.id ? 'active' : ''} onClick={() => setViewId(v.id)}>
+                      {isPhone ? v.short : v.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="tp-chart-box">
+                <ResponsiveContainer width="100%" height={isPhone ? 230 : 380}>
+                  <LineChart data={rows} margin={{ top: 12, right: isPhone ? 8 : 20, left: isPhone ? -22 : -6, bottom: isPhone ? 4 : 18 }}>
+                    <CartesianGrid stroke="rgba(255,255,255,0.08)" vertical={false} />
+                    <XAxis
+                      dataKey="index"
+                      interval={0}
+                      tickLine={false}
+                      axisLine={{ stroke: 'rgba(255,255,255,0.15)' }}
+                      height={isPhone ? 26 : 44}
+                      tick={<MatchTick rows={rows} compact={isPhone} />}
+                    />
+                    <YAxis stroke="#8a8a96" tickLine={false} axisLine={false} allowDecimals={false} width={44} fontSize={12} />
+                    <Tooltip content={<ChartTooltip view={view} />} cursor={{ stroke: 'rgba(167,139,250,0.35)' }} />
+                    {view.lines.map(l => (
+                      <Line
+                        key={l.key}
+                        type="monotone"
+                        dataKey={l.key}
+                        name={l.label}
+                        stroke={l.colour}
+                        strokeWidth={l.dashed ? 2.5 : 3}
+                        strokeDasharray={l.dashed ? '7 6' : undefined}
+                        dot={l.dashed ? false : { r: 4, strokeWidth: 2, stroke: '#1a1a2e' }}
+                        activeDot={{ r: 6 }}
+                        isAnimationActive={false}
+                      />
+                    ))}
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+
+              <div className="tp-legend">
+                {view.lines.map(l => (
+                  <span key={l.key}>
+                    <i className={l.dashed ? 'is-dashed' : ''} style={l.dashed ? { borderColor: l.colour } : { background: l.colour }} />
+                    {l.label}
+                  </span>
+                ))}
+              </div>
+            </section>
+
+            {isPhone ? (
+              <section className="tp-matches" aria-label="Matches">
+                <span className="tp-section-label">Matches · newest first</span>
+                {matchList.map(r => (
+                  <div key={r.key} className="tp-match-card">
+                    <span className="tp-match-who">
+                      <strong>v {r.opponent}</strong>
+                      <span>{r.dateLabel ? `${r.dateLabel} · ` : ''}{r.totalShots} shots</span>
+                    </span>
+                    <span className="tp-match-score">
+                      <b>{r.score}</b>
+                      <span className={`tp-chip ${tone(r.diff)}`}>{signed(r.diff)} vs {r.xScore.toFixed(1)}</span>
+                    </span>
+                  </div>
+                ))}
+              </section>
+            ) : (
+              <section className="tp-panel tp-table" aria-label="Matches">
+                <table>
+                  <thead>
+                    <tr><th>Match</th><th>Shots</th><th>Score</th><th>xScore</th><th>Diff</th><th>Acc.</th></tr>
+                  </thead>
+                  <tbody>
+                    {matchList.map(r => (
+                      <tr key={r.key}>
+                        <td className="tp-td-match"><strong>v {r.opponent}</strong><span>{r.matchDate ? new Date(r.matchDate).toLocaleDateString('en-IE', { day: 'numeric', month: 'short', year: 'numeric' }) : 'No date'}</span></td>
+                        <td>{r.totalShots}</td>
+                        <td className="tp-strong">{r.score}</td>
+                        <td className="tp-muted">{r.xScore.toFixed(1)}</td>
+                        <td><span className={`tp-chip ${tone(r.diff)}`}>{signed(r.diff)}</span></td>
+                        <td>{r.accuracy.toFixed(0)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
+          </div>
+        </>
+      )}
+    </>
   );
 }

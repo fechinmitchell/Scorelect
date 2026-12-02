@@ -190,7 +190,8 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
       if (selectedSport.toUpperCase() === 'SOCCER') {
         go('/analysis-soccer');
       } else if (selectedSport.toUpperCase() === 'GAA') {
-        go('/analysis-gaa');
+        // Straight to the dashboard: data is chosen or uploaded on that page
+        go('/analysis/gaa-dashboard');
       } else {
         Swal.fire('Sport Not Supported', 'Analysis is available only for Soccer and GAA.', 'info');
       }
@@ -241,7 +242,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
       ? { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' }
       : { key: 'scouting', label: 'Scouting', icon: <FaChartLine />, onClick: handleScoutingClick },
     { key: 'team-data', label: 'Team Data', icon: <FaDatabase />, onClick: () => go('/team-data-gaa'), path: '/team-data-gaa' },
-    { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis-gaa' },
+    { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis' },
     { key: 'sep-account', separator: 'Account' },
     { key: 'profile', label: loading ? 'Loading…' : 'Profile', icon: <FaUserCircle />, onClick: fetchUserData, path: '/profile', busy: loading },
     isLoggedIn

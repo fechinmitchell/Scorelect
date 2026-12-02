@@ -1,1559 +1,1265 @@
-import React, { useState, useEffect, useMemo } from 'react';
+// src/components/GAAAnalysisDashboard.js
+// GAA Analysis dashboard. Opens straight from "Analysis" in the menu:
+// - picks your saved dataset (remembers the last one) or an uploaded file
+// - uses the shared scoring rules, so numbers match Player Data and Team Trends
+// - laptop and phone layouts
+// - one-page A4 report with preview and PDF download
+import React, { useState, useEffect, useMemo, useContext, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
-import { Stage } from 'react-konva';
 import Modal from 'react-modal';
-import axios from 'axios';
-import { useAuth } from '../AuthContext';
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
-import { useCalibrationModel, calculateXP, calculateXG } from './Model2026';
-
-// Import pitch rendering & translation functions
+import { doc, getDoc } from 'firebase/firestore';
+import { firestore } from '../firebase';
+import { useAuth } from '../AuthContext';
+import { useUser } from '../UserContext';
+import { SavedGamesContext } from './SavedGamesContext';
+import { useCalibrationModel } from './Model2026';
 import {
-  renderLegendOneSideShots,
-  renderOneSidePitchShots,
-  translateShotToOneSide
-} from './GAAPitchComponents';
-
-// Import icons
-import { 
-  FaFilter, 
-  FaDownload, 
-  FaCog, 
-  FaChartLine, 
-  FaSearch,
-  FaHistory,
-  FaCalculator
-} from 'react-icons/fa';
-
-// Import our new CSS
+  evaluateShot, emptyTotals, addToTotals, finishTotals, matchKey,
+  getMatchTeams, formatFixture, playerNameOf, teamOf,
+} from './shotScoring';
+import useIsPhone from './useIsPhone';
 import './GAAAnalysisDashboard.css';
 
-// Environment-based API URL
-const BASE_API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001';
+/* ============================== constants ============================== */
+const PITCH_W = 145;
+const PITCH_H = 88;
+const HALF = PITCH_W / 2;
+const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
+const COLORS_KEY = 'gaaDashboard.markerColors';
+const UPLOAD_KEY = '__upload__';
+const EMPTY_FILTERS = { matchTeams: '', game: '', team: '', player: '', action: '' };
+const DEFAULT_COLORS = { point: '#3fd06a', goal: '#ffd700', miss: '#ff5a5a', blocked: '#ff9fd0' };
+const COLOR_LABELS = { point: 'Point', goal: 'Goal', miss: 'Miss', blocked: 'Blocked' };
+const TEAM_COLORS = ['#a78bfa', '#f59e0b', '#38bdf8', '#f472b6', '#34d399'];
+const KIND_ORDER = { miss: 0, blocked: 1, point: 2, goal: 3 };
+const REPORT_W = 794; // A4 portrait at 96dpi
+const REPORT_H = 1123;
+const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
 
-// Pitch constants
-const defaultPitchColor = '#0F0A1B'; // Dark background to match theme
-const pitchWidth = 145;
-const pitchHeight = 88;
+const PLAYER_SORTS = [
+  { key: 'score', label: 'Score' },
+  { key: 'diff', label: 'Score vs expected' },
+  { key: 'xScore', label: 'xScore' },
+  { key: 'totalShots', label: 'Shots' },
+  { key: 'accuracy', label: 'Accuracy' },
+  { key: 'twoMade', label: '2-pointers' },
+];
 
-// Default action-to-render mapping
-const defaultMapping = {
-  'free': 'setplayscore',
-  'offensive mark': 'setplayscore',
-  'offensive mark wide': 'setplaymiss',
-  'offensive mark miss': 'setplaymiss',
-  'free miss': 'setplaymiss',
-  'free wide': 'setplaymiss',
-  'free short': 'setplaymiss',
-  'fortyfive': 'setplayscore',
-  '45': 'setplayscore',
-  'fortyfive wide': 'setplaymiss',
-  'fortyfive short': 'setplaymiss',
-  'wide': 'miss',
-  'miss': 'miss',
-  'shot wide': 'miss',
-  'goal miss': 'miss',
-  'short': 'miss',
-  'fortyfive post': 'miss',
-  'blocked': 'miss',
-  'post': 'miss',
-  'sideline wide': 'miss',
-  'offensive mark short': 'miss',
-  'pen miss': 'miss'
-};
+/* ============================== helpers ============================== */
+const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : null; };
+const f1 = (n) => (Number(n) || 0).toFixed(1);
+const f2 = (n) => (Number(n) || 0).toFixed(2);
+const signed = (n) => `${n >= 0 ? '+' : ''}${(Number(n) || 0).toFixed(1)}`;
+const pct = (n) => `${Math.round(Number(n) || 0)}%`;
+const scoreLine = (t) => `${t.goals}-${String(t.points).padStart(2, '0')}`;
+const madeOf = (made, att) => `${made}/${att}`;
+const madeWithPct = (made, att) => `${made}/${att} (${att ? Math.round((made / att) * 100) : 0}%)`;
 
-// Fallback colors for markers
-const fallbackColors = {
-  goal: '#FFD700', // gold
-  point: '#00FF00', // green
-  miss: '#FF0000', // red
-  setplayscore: { fill: '#00FF00', stroke: 'white' }, // green
-  setplaymiss: { fill: '#FF0000', stroke: 'white' }, // red
-  'penalty goal': '#FFD700', // gold
-  blocked: '#FFC0CB' // pink
-};
-
-const fallbackLegendColors = {
-  goal: '#FFD700', // gold
-  point: '#00FF00', // green
-  miss: '#FF0000', // red
-  setplayscore: { fill: '#00FF00', stroke: 'white' }, // green
-  setplaymiss: { fill: '#FF0000', stroke: 'white' }, // red
-  'penalty goal': '#FFD700', // gold
-  blocked: '#FFC0CB' // pink
-};
-
-// Two-pointer logic functions
-const calculateDistanceFromGoalLine = (x, y, pitchWidth = 145, pitchHeight = 88) => {
-  // Goal line is at x = pitchWidth (145m)
-  // Goal center is at y = pitchHeight/2 (44m)
-  const goalLineX = pitchWidth;
-  const goalCenterY = pitchHeight / 2;
-  
-  // Calculate distance from the shot position to goal line center
-  const deltaX = goalLineX - x;
-  const deltaY = Math.abs(goalCenterY - y);
-  
-  return Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-};
-
-const calculateTwoPointerValue = (shot, pitchWidth = 145, pitchHeight = 88) => {
-  const action = (shot.action || '').toString().toLowerCase().trim();
-  
-  // Goals are worth 3 points
-  if (action === 'goal' || action === 'penalty goal') {
-    return 3;
+function loadColors() {
+  const pick = (v) => (v && typeof v === 'object' ? v.fill : v);
+  try {
+    const own = JSON.parse(localStorage.getItem(COLORS_KEY) || 'null');
+    const old = JSON.parse(localStorage.getItem('markerColors') || '{}');
+    const src = own || old || {};
+    return {
+      point: pick(src.point) || DEFAULT_COLORS.point,
+      goal: pick(src.goal) || DEFAULT_COLORS.goal,
+      miss: pick(src.miss) || DEFAULT_COLORS.miss,
+      blocked: pick(src.blocked) || DEFAULT_COLORS.blocked,
+    };
+  } catch {
+    return { ...DEFAULT_COLORS };
   }
-  
-  // Check if it's a scoring shot
-  const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive'];
-  const isScoringShot = scoringActions.some(act => action.includes(act));
-  if (!isScoringShot) return 1; // Not a scoring shot, default to 1
-  
-  // Check if it's a 45 - always 1 point
-  const isFrom45 = action.includes('45') || action.includes('fortyfive');
-  if (isFrom45) return 1;
-  
-  // Use the already calculated distMeters if available
-  let distanceFromGoal;
-  if (shot.distMeters) {
-    distanceFromGoal = shot.distMeters;
-  } else {
-    // If no distMeters, we need to translate first then calculate
-    const translatedShot = translateShotToOneSide(shot, pitchWidth/2, pitchWidth, pitchHeight/2);
-    distanceFromGoal = translatedShot.distMeters;
-  }
-  
-  // Must be at or outside 40m arc
-  const isAtOrOutsideArc = distanceFromGoal >= 40;
-  
-  // Check if touched in flight
-  //const touchedInFlight = shot.touchedInFlight || false;
-  
-  // Apply two-pointer logic for points and frees (excluding 45s)
-  if (isAtOrOutsideArc && !isFrom45) {
-    return 2; // Two-pointer
-  }
-  
-  return 1; // Standard point
-};
+}
 
-// Process games data - just calculate distance and point values, no xP/xG
-const processGamesData = games =>
-  games.map(g => ({
-    ...g,
-    gameData: (g.gameData || []).map(s => {
-      // Calculate distance
-      const t = translateShotToOneSide(s, pitchWidth/2, pitchWidth, pitchHeight/2);
-      s.distMeters = t.distMeters;
-      s.match = g.gameName || g.gameId;
-      s.matchTeams = getMatchTeams(g.gameName || g.gameId); 
-      // Calculate point value for display
-      if (typeof s.pointValue !== 'number') {
-        s.pointValue = calculateTwoPointerValue(s);
+function markerKind(ev) {
+  if (ev.goals) return 'goal';
+  if (ev.points) return 'point';
+  if (ev.act.includes('block')) return 'blocked';
+  return 'miss';
+}
+
+function gameLabel(g) {
+  const name = formatFixture(g.name || g.id);
+  if (!g.date) return name;
+  const d = new Date(g.date);
+  return Number.isNaN(d.getTime()) ? name : `${name} (${d.toLocaleDateString()})`;
+}
+
+// Every shot gets: scoring (shared rules), one-side position for the map, match info
+function normaliseGames(games = [], calibrationModel) {
+  const shots = [];
+  games.forEach((g, gi) => {
+    const gameId = g.gameId || g.gameName || `game-${gi + 1}`;
+    const gameName = g.gameName || gameId;
+    const isVideo = g.analysisType === 'video';
+    const raw = Array.isArray(g.gameData) ? g.gameData : Object.values(g.gameData || {});
+    raw.forEach((s, si) => {
+      if (!s || typeof s !== 'object') return;
+      let x = num(s.x);
+      let y = num(s.y);
+      const noPos = x === null || y === null;
+      x = x ?? 0;
+      y = y ?? 0;
+      if (isVideo && !noPos) {
+        // Video tags are stored as percentages of the frame
+        x = (x / 100) * PITCH_W;
+        y = (y / 100) * PITCH_H;
       }
-      
-      return s;
-    })
-  }));
-
-// Flatten helper
-function flattenShots(games = []) {
-  return games.flatMap(g => g.gameData || []);
+      const shot = {
+        ...s,
+        x, y,
+        gameId,
+        gameName,
+        matchDate: s.matchDate || g.matchDate || null,
+        team: teamOf(s),
+        playerName: playerNameOf(s),
+      };
+      const ev = evaluateShot(shot, calibrationModel);
+      const left = x <= HALF;
+      shots.push({
+        ...shot,
+        ev,
+        kind: markerKind(ev),
+        matchTeams: getMatchTeams(gameName),
+        fx: left ? x : PITCH_W - x, // metres out from the end line
+        fy: left ? y : PITCH_H - y, // across the pitch
+        _noPos: noPos,
+        _id: `${gameId}#${si}`,
+      });
+    });
+  });
+  return shots;
 }
 
-// Derive MatchTeams: take all characters up to (not including) the second underscore
-function getMatchTeams(matchId = '') {
-  const parts = matchId.split('_');
-  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : matchId;
+function filterShots(shots, f, use = ['matchTeams', 'game', 'team', 'player', 'action']) {
+  return shots.filter((s) =>
+    (!use.includes('matchTeams') || !f.matchTeams || s.matchTeams === f.matchTeams) &&
+    (!use.includes('game') || !f.game || s.gameId === f.game) &&
+    (!use.includes('team') || !f.team || s.team === f.team) &&
+    (!use.includes('player') || !f.player || s.playerName === f.player) &&
+    (!use.includes('action') || !f.action || s.action === f.action)
+  );
 }
 
-const getRenderType = (raw, map) =>
-  map[raw?.toLowerCase().trim()] || raw?.toLowerCase().trim();
+// Totals (shared rules) plus attempts / scored for 2-pointers and placed balls
+function statsFor(shots) {
+  const t = emptyTotals();
+  const games = new Set();
+  const x = { twoAtt: 0, twoMade: 0, freeAtt: 0, freeMade: 0, markAtt: 0, markMade: 0, ffAtt: 0, ffMade: 0 };
+  shots.forEach((s) => {
+    const ev = s.ev;
+    games.add(matchKey(s));
+    addToTotals(t, ev);
+    if (ev.twoPtZone && !ev.isGoalAttempt) {
+      x.twoAtt += 1;
+      if (ev.twoPointer) x.twoMade += 1;
+    }
+    const is45 = ev.act.includes('45') || ev.act.includes('fortyfive');
+    if (is45) { x.ffAtt += 1; if (ev.scored) x.ffMade += 1; }
+    else if (ev.act.includes('free')) { x.freeAtt += 1; if (ev.scored) x.freeMade += 1; }
+    else if (ev.act.includes('mark')) { x.markAtt += 1; if (ev.scored) x.markMade += 1; }
+  });
+  return { ...finishTotals(t, games.size), ...x };
+}
 
-// Pitch view component
-function PitchView({ allShots, xScale, yScale, halfLineX, goalX, goalY, onShotClick, colors, legendColors }) {
+function groupStats(shots, keyFn) {
+  const groups = new Map();
+  shots.forEach((s) => {
+    const k = keyFn(s);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(s);
+  });
+  return groups;
+}
+
+/* ---------- upload parsing (JSON export or CSV) ---------- */
+function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false;
+      } else cell += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell); rows.push(row); row = []; cell = '';
+    } else cell += c;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((v) => String(v).trim() !== ''));
+}
+
+function shotsToGames(shots) {
+  const byGame = new Map();
+  shots.forEach((s) => {
+    const name = s.gameName || s.gameId || s.match || 'Uploaded game';
+    if (!byGame.has(name)) byGame.set(name, { gameId: name, gameName: name, matchDate: s.matchDate || null, gameData: [] });
+    byGame.get(name).gameData.push(s);
+  });
+  return [...byGame.values()];
+}
+
+function parseUpload(text, fileName) {
+  if (/\.csv$/i.test(fileName)) {
+    const rows = parseCsv(text);
+    if (rows.length < 2) throw new Error('The CSV file has no rows.');
+    const head = rows[0].map((h) => String(h).trim());
+    const shots = rows.slice(1).map((r) => {
+      const o = {};
+      head.forEach((h, i) => { o[h] = r[i] !== undefined ? String(r[i]).trim() : ''; });
+      return o;
+    });
+    if (!head.includes('x') || !head.includes('y') || !head.includes('action')) {
+      throw new Error('The CSV needs at least x, y and action columns.');
+    }
+    return shotsToGames(shots);
+  }
+  const json = JSON.parse(text);
+  if (Array.isArray(json?.games)) return json.games;
+  if (Array.isArray(json) && json.some((g) => g && g.gameData)) return json;
+  if (Array.isArray(json)) return shotsToGames(json);
+  if (json && json.gameData) return [json];
+  throw new Error('This file does not look like a Scorelect export.');
+}
+
+/* ============================== pitch ============================== */
+// Half pitch drawn with the goal on the left; "vertical" turns it so the goal is at the top
+function PitchMap({ shots, colors, vertical, onShotClick, width, height, small }) {
+  const ordered = useMemo(
+    () => shots.filter((s) => !s._noPos).sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
+    [shots]
+  );
+  // On the phone, show only as far out as the shots go (at least 50m) so the dots are bigger
+  const depth = vertical
+    ? Math.min(HALF, Math.max(50, Math.ceil(ordered.reduce((m, s) => Math.max(m, s.fx), 0) + 4)))
+    : HALF;
+  const vbW = vertical ? PITCH_H : HALF;
+  const vbH = vertical ? depth : PITCH_H;
+  const r = small ? 1.05 : 1.2;
   return (
-    <div className="gaa-pitch-container">
-      <div style={{ display: 'flex', justifyContent: 'center' }}>
-        <Stage
-          width={xScale * (pitchWidth / 2)}
-          height={yScale * pitchHeight}
-          style={{
-            background: defaultPitchColor,
-            border: '1px solid var(--primary)',
-            borderRadius: 'var(--radius-md)',
-            boxShadow: 'var(--shadow-md)'
-          }}
-        >
-          {renderOneSidePitchShots({ shots: allShots, colors, xScale, yScale, onShotClick, halfLineX, goalX, goalY })}
-          {renderLegendOneSideShots(legendColors, xScale * (pitchWidth / 2), yScale * pitchHeight)}
-        </Stage>
-      </div>
-      
-      {/*{/* Two-pointer legend
-      <div className="two-pointer-legend">
-        <div className="legend-item">
-          <div className="legend-circle untouched"></div>
-          <span>Untouched Shot</span>
-        </div>
-        <div className="legend-item">
-          <div className="legend-circle touched"></div>
-          <span>Touched in Flight</span>
-        </div>
-        <div className="legend-item">
-          <div className="legend-circle two-pointer"></div>
-          <span>Two-Pointer (≥40m, Untouched)</span>
-        </div>
-      </div>*/}
-      
-      <div className="touch-instructions">
-        <h4>Two-Pointer Rules:</h4>
-        <ul>
-          <li>Click any shot to view details</li>
-          <li>Shots ≥40m from goal = 2 points</li>
-          <li>Fortyfives are always 1 point regardless of distance</li>
-        </ul>
-      </div>
+    <svg
+      className="gd-pitch-svg"
+      viewBox={`0 0 ${vbW} ${vbH}`}
+      width={width || '100%'}
+      height={height}
+      role="img"
+      aria-label="Shot map"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <g transform={vertical ? `matrix(0 1 -1 0 ${PITCH_H} 0)` : undefined}>
+        <rect x="0" y="0" width={HALF} height={PITCH_H} fill="#16572a" />
+        {[0, 2, 4, 6, 8].map((i) => (
+          <rect key={i} x={i * 7.25 + 7.25} y="0" width="7.25" height={PITCH_H} fill="#185f2e" />
+        ))}
+        <g fill="none" stroke="#ffffff" strokeOpacity="0.85" strokeWidth="0.3">
+          <rect x="0.15" y="0.15" width={HALF - 0.3} height={PITCH_H - 0.3} />
+          <path d="M13 0V88M20 0V88M45 0V88M65 0V88" />
+          <rect x="0.15" y="37" width="4.5" height="14" />
+          <rect x="0.15" y="34.5" width="13" height="19" />
+          <path d="M20 31A13 13 0 0 1 20 57" />
+          <path d="M20 9.36A40 40 0 0 1 20 78.64" />
+        </g>
+        <circle cx="11" cy="44" r="0.35" fill="#ffffff" />
+        <path d="M0.5 40.75V47.25" stroke="#ffffff" strokeWidth="1" />
+        {ordered.map((s) => (
+          <g
+            key={s._id}
+            className={onShotClick ? 'gd-shot' : undefined}
+            onClick={onShotClick ? () => onShotClick(s) : undefined}
+          >
+            {onShotClick && <circle cx={s.fx} cy={s.fy} r={2.6} fill="transparent" />}
+            <circle
+              cx={s.fx}
+              cy={s.fy}
+              r={r}
+              fill={colors[s.kind]}
+              stroke={s.ev.isPlaced ? '#ffffff' : 'rgba(0,0,0,0.45)'}
+              strokeWidth={s.ev.isPlaced ? 0.45 : 0.18}
+            />
+          </g>
+        ))}
+      </g>
+    </svg>
+  );
+}
+
+function Legend({ colors, note }) {
+  return (
+    <div className="gd-legend">
+      {['point', 'goal', 'miss', 'blocked'].map((k) => (
+        <span key={k}><i style={{ background: colors[k] }} />{COLOR_LABELS[k]}</span>
+      ))}
+      <span><i className="gd-legend-placed" />Placed ball</span>
+      {note && <span className="gd-legend-note">{note}</span>}
     </div>
   );
 }
 
-// PDF export handler
-const downloadPDFHandler = async setIsDownloading => {
-  setIsDownloading(true);
-  const input = document.getElementById('pdf-content');
-  if (!input) {
-    Swal.fire({
-      title: 'Error',
-      text: 'Could not find content to export.',
-      icon: 'error',
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    });
-    setIsDownloading(false);
-    return;
+/* ============================== team comparison ============================== */
+function compareRows(teams, expanded) {
+  const rows = [
+    { label: 'Score', get: (t) => `${scoreLine(t)} (${t.score})`, val: (t) => t.score },
+    { label: 'xScore', get: (t) => f1(t.xScore), val: (t) => t.xScore },
+    { label: 'Shots', get: (t) => t.totalShots, val: null },
+    { label: 'Accuracy', get: (t) => pct(t.accuracy), val: (t) => t.accuracy },
+    { label: '2-pointers', get: (t) => madeOf(t.twoMade, t.twoAtt), val: (t) => t.twoMade },
+  ];
+  if (expanded) {
+    rows.push(
+      { label: 'Frees', get: (t) => madeOf(t.freeMade, t.freeAtt), val: null },
+      { label: 'Marks', get: (t) => madeOf(t.markMade, t.markAtt), val: null },
+      { label: '45s', get: (t) => madeOf(t.ffMade, t.ffAtt), val: null },
+    );
   }
-  try {
-    const canvas = await html2canvas(input, { scale: 2 });
-    const imgData = canvas.toDataURL('image/png');
-    const pdf = new jsPDF('l','mm','a4');
-    const { width: w, height: h } = pdf.internal.pageSize;
-    pdf.setFillColor(15, 10, 27);
-    pdf.rect(0,0,w,h,'F');
-    const props = pdf.getImageProperties(imgData);
-    const imgW = w;
-    const imgH = (props.height * imgW) / props.width;
-    pdf.addImage(imgData, 'PNG', 0, (h - imgH) / 2, imgW, imgH);
-    pdf.setFontSize(12);
-    pdf.setTextColor(230, 230, 250);
-    pdf.text('scorelect.com', w - 40, h - 10);
-    pdf.save('dashboard.pdf');
-  } catch (error) {
-    console.error(error);
-    Swal.fire({
-      title: 'Error',
-      text: 'Failed to generate PDF.',
-      icon: 'error',
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    });
-  }
-  setIsDownloading(false);
-};
-
-// Error boundary
-class ErrorBoundary extends React.Component {
-  constructor(p){ super(p); this.state={ hasError:false }; }
-  static getDerivedStateFromError(){ return { hasError:true }; }
-  componentDidCatch(e,i){ console.error('ErrorBoundary', e, i); }
-  render(){ 
-    return this.state.hasError
-      ? <div className="gaa-error">
-          <h2>Something went wrong loading the dashboard.</h2>
-          <p>Please try refreshing the page.</p>
-        </div>
-      : this.props.children;
-  }
+  rows.push(
+    { label: 'Misses', get: (t) => t.misses, val: null },
+    { label: 'Avg distance', get: (t) => `${f1(t.avgDist)}m`, val: null },
+  );
+  // Bold the leader where "more is better"
+  return rows.map((r) => {
+    let best = null;
+    if (r.val && teams.length > 1) {
+      const vals = teams.map((t) => r.val(t.stats));
+      const max = Math.max(...vals);
+      if (vals.filter((v) => v === max).length === 1) best = vals.indexOf(max);
+    }
+    return { ...r, best };
+  });
 }
 
-// Settings modal for marker colors
-function SettingsModal({ isOpen, onRequestClose, markerColors, setMarkerColors }) {
-  const colorKeys = Object.keys(markerColors);
-  
+function TeamComparison({ teams, expanded, onToggle, isPhone }) {
+  if (!teams.length) return null;
+  const rows = compareRows(teams, expanded);
+  const cols = `minmax(${isPhone ? 92 : 130}px, 1.2fr) repeat(${teams.length}, minmax(${isPhone ? 84 : 100}px, 1fr))`;
   return (
-    <Modal
-      isOpen={isOpen}
-      onRequestClose={onRequestClose}
-      className="gaa-modal-content"
-      overlayClassName="gaa-modal-overlay"
-      contentLabel="Marker Color Settings"
-    >
-      <h2 className="gaa-modal-title">Marker Color Settings</h2>
-      <div className="gaa-modal-body">
-        {colorKeys.map(key => (
-          <div
-            key={key}
-            className="gaa-stat-row"
-          >
-            <span className="gaa-stat-label" style={{ textTransform: 'capitalize' }}>{key}</span>
-            <input
-              type="color"
-              value={
-                typeof markerColors[key] === 'object'
-                  ? markerColors[key].fill
-                  : markerColors[key]
-              }
-              onChange={e => {
-                const val = e.target.value;
-                setMarkerColors(prev => ({
-                  ...prev,
-                  [key]:
-                    typeof prev[key] === 'object'
-                      ? { ...prev[key], fill: val }
-                      : val
-                }));
-              }}
-            />
+    <section className="gd-card gd-compare" aria-label="Team comparison">
+      <div className="gd-compare-scroll">
+        <div className="gd-compare-row gd-compare-head" style={{ gridTemplateColumns: cols }}>
+          <span>{isPhone ? 'Teams' : 'Team comparison'}</span>
+          {teams.map((t) => (
+            <span key={t.name} className="gd-team-name"><i style={{ background: t.color }} />{t.name}</span>
+          ))}
+        </div>
+        {rows.map((r) => (
+          <div key={r.label} className="gd-compare-row" style={{ gridTemplateColumns: cols }}>
+            <span className="gd-muted">{r.label}</span>
+            {teams.map((t, i) => (
+              <strong key={t.name} className={r.best === i ? 'is-best' : ''}>{r.get(t.stats)}</strong>
+            ))}
           </div>
         ))}
       </div>
-      <div className="gaa-modal-actions">
-        <button 
-          className="gaa-button primary"
-          onClick={() => {
-            localStorage.setItem('markerColors', JSON.stringify(markerColors));
-            Swal.fire({
-              title: 'Settings Saved',
-              text: 'Your color settings have been saved.',
-              icon: 'success',
-              background: 'var(--dark-card)',
-              confirmButtonColor: 'var(--primary)',
-            });
-            onRequestClose();
-          }}
-        >
-          Save
-        </button>
-        <button
-          className="gaa-button gaa-close-btn"
-          onClick={onRequestClose}
-        >
-          Close
-        </button>
-      </div>
-    </Modal>
+      <button type="button" className="gd-link-btn gd-compare-toggle" onClick={onToggle}>
+        {expanded ? 'Hide frees, marks, 45s' : 'Show frees, marks, 45s'}
+      </button>
+    </section>
   );
 }
 
-// Player/Team stats table
-function StatsTable({ teamAggregatedData, teamScorers }) {
+function DiffPill({ value }) {
+  return <span className={`gd-pill ${value >= 0 ? 'is-up' : 'is-down'}`}>{signed(value)}</span>;
+}
+
+/* ============================== players ============================== */
+const TABLE_COLS = [
+  { key: 'player', label: 'Player', text: true },
+  { key: 'team', label: 'Team', text: true },
+  { key: 'totalShots', label: 'Shots' },
+  { key: 'score', label: 'Score' },
+  { key: 'goals', label: 'Goals' },
+  { key: 'points', label: 'Points' },
+  { key: 'xGoals', label: 'xG' },
+  { key: 'xPoints', label: 'xP' },
+  { key: 'xScore', label: 'xScore' },
+  { key: 'diff', label: '+/-' },
+  { key: 'twoMade', label: '2PT' },
+  { key: 'accuracy', label: 'Acc' },
+  { key: 'avgDist', label: 'Avg dist' },
+  { key: 'misses', label: 'Misses' },
+];
+
+function sortPlayers(players, key, dir) {
+  const m = dir === 'asc' ? 1 : -1;
+  return [...players].sort((a, b) => {
+    const av = key === 'player' ? a.name : key === 'team' ? a.team : a.stats[key];
+    const bv = key === 'player' ? b.name : key === 'team' ? b.team : b.stats[key];
+    if (typeof av === 'string') return m * String(av).localeCompare(String(bv));
+    if (av !== bv) return m * (av - bv);
+    return b.stats.xScore - a.stats.xScore;
+  });
+}
+
+function PlayerTable({ players }) {
   const [sortKey, setSortKey] = useState('score');
-  const [sortDir, setSortDir] = useState('desc');
-
-  // Build player rows only (team totals handled separately so they stay grouped)
-  const buildRows = () => {
-    const out = [];
-    Object.entries(teamAggregatedData).forEach(([team, stats]) => {
-      const scorers = teamScorers[team] || {};
-      const players = Object.entries(scorers).map(([player, v]) => ({
-        team,
-        player,
-        shots: Number(v.shots) || 0,
-        xG: Number(v.xG) || 0,
-        goals: Number(v.goals) || 0,
-        xP: Number(v.xP) || 0,
-        points: Number(v.points) || 0,
-        xScore: (Number(v.xP) || 0) + (Number(v.xG) || 0) * 3,
-        score: (Number(v.goals) || 0) * 3 + (Number(v.points) || 0),
-        diff: ((Number(v.goals) || 0) * 3 + (Number(v.points) || 0)) - ((Number(v.xP) || 0) + (Number(v.xG) || 0) * 3),
-        twoPointers: Number(v.twoPointers) || 0,
-        onePointers: Number(v.onePointers) || 0,
-        avgDist: Number(v.avgDist) || 0,
-        misses: Number(v.misses) || 0,
-        isTeam: false
-      }));
-
-      // Sort players within the team
-      players.sort((a, b) => {
-        const av = a[sortKey];
-        const bv = b[sortKey];
-        if (typeof av === 'string' || typeof bv === 'string') {
-          return sortDir === 'asc'
-            ? String(av).localeCompare(String(bv))
-            : String(bv).localeCompare(String(av));
-        }
-        return sortDir === 'asc' ? av - bv : bv - av;
-      });
-
-      out.push(...players);
-
-      // Team total row, always pinned after its players
-      out.push({
-        team,
-        player: 'TEAM TOTAL',
-        shots: stats.totalShots,
-        xG: stats.totalXG || 0,
-        goals: stats.goals || 0,
-        xP: stats.totalXP || 0,
-        points: stats.points || 0,
-        xScore: (stats.totalXP || 0) + (stats.totalXG || 0) * 3,
-        score: (stats.goals * 3) + stats.points,
-        diff: ((stats.goals * 3) + stats.points) - ((stats.totalXP || 0) + (stats.totalXG || 0) * 3),
-        twoPointers: stats.totalTwoPointers || 0,
-        onePointers: stats.totalOnePointers || 0,
-        avgDist: stats.avgDistance,
-        misses: stats.misses || 0,
-        isTeam: true
-      });
-    });
-    return out;
+  const [dir, setDir] = useState('desc');
+  const rows = useMemo(() => sortPlayers(players, sortKey, dir), [players, sortKey, dir]);
+  if (!players.length) return null;
+  const onSort = (k) => {
+    if (k === sortKey) setDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else { setSortKey(k); setDir(k === 'player' || k === 'team' ? 'asc' : 'desc'); }
   };
-
-  const rows = buildRows();
-  if (rows.length === 0) return null;
-
-  const handleSort = (key) => {
-    if (key === sortKey) {
-      setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortKey(key);
-      setSortDir('desc');
+  const cell = (p, k) => {
+    const s = p.stats;
+    switch (k) {
+      case 'player': return <strong>{p.name}</strong>;
+      case 'team': return <span className="gd-team-name"><i style={{ background: p.color }} />{p.team}</span>;
+      case 'score': return `${scoreLine(s)} (${s.score})`;
+      case 'xGoals': return f2(s.xGoals);
+      case 'xPoints': return f2(s.xPoints);
+      case 'xScore': return f2(s.xScore);
+      case 'diff': return <DiffPill value={s.diff} />;
+      case 'twoMade': return madeOf(s.twoMade, s.twoAtt);
+      case 'accuracy': return pct(s.accuracy);
+      case 'avgDist': return `${f1(s.avgDist)}m`;
+      default: return s[k];
     }
   };
-
-  const columns = [
-    { key: 'team', label: 'Team' },
-    { key: 'player', label: 'Player' },
-    { key: 'shots', label: 'Shots' },
-    { key: 'xG', label: 'xG' },
-    { key: 'goals', label: 'Goals' },
-    { key: 'xP', label: 'xP' },
-    { key: 'points', label: 'Points' },
-    { key: 'xScore', label: 'xScore' },
-    { key: 'score', label: 'Score' },
-    { key: 'diff', label: 'Diff' },
-    { key: 'twoPointers', label: '2PT' },
-    { key: 'onePointers', label: '1PT' },
-    { key: 'avgDist', label: 'Avg Dist (m)' },
-    { key: 'misses', label: 'Misses' }
-  ];
-
-  const arrow = (key) => (key === sortKey ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '');
-
   return (
-    <div className="gaa-table-container">
-      <h3 className="gaa-team-header">Player & Team Breakdown</h3>
-      <div className="gaa-table-scroll">
-        <table className="gaa-stats-table">
+    <section className="gd-card gd-table-card" aria-label="All players">
+      <h3 className="gd-card-title">All players</h3>
+      <div className="gd-table-scroll">
+        <table className="gd-table">
           <thead>
             <tr>
-              {columns.map(col => (
-                <th
-                  key={col.key}
-                  onClick={() => handleSort(col.key)}
-                  style={{ cursor: 'pointer', userSelect: 'none' }}
-                >
-                  {col.label}{arrow(col.key)}
+              {TABLE_COLS.map((c) => (
+                <th key={c.key} className={c.text ? 'is-text' : ''}>
+                  <button type="button" onClick={() => onSort(c.key)}>
+                    {c.label}{sortKey === c.key ? (dir === 'asc' ? ' ▲' : ' ▼') : ''}
+                  </button>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
-              <tr key={`${r.team}-${r.player}-${i}`} className={r.isTeam ? 'gaa-table-team-row' : ''}>
-                <td>{r.team}</td>
-                <td>{r.player}</td>
-                <td>{r.shots}</td>
-                <td>{Number(r.xG).toFixed(2)}</td>
-                <td>{r.goals}</td>
-                <td>{Number(r.xP).toFixed(2)}</td>
-                <td>{r.points}</td>
-                <td>{Number(r.xScore).toFixed(2)}</td>
-                <td>{r.score}</td>
-                <td style={{ color: r.diff >= 0 ? 'var(--success)' : 'var(--danger)' }}>
-                  {r.diff >= 0 ? '+' : ''}{Number(r.diff).toFixed(2)}
-                </td>
-                <td>{r.twoPointers}</td>
-                <td>{r.onePointers}</td>
-                <td>{r.avgDist}</td>
-                <td>{r.misses}</td>
+            {rows.map((p) => (
+              <tr key={`${p.team}|${p.name}`}>
+                {TABLE_COLS.map((c) => <td key={c.key} className={c.text ? 'is-text' : ''}>{cell(p, c.key)}</td>)}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function PlayerCards({ players }) {
+  const [sortKey, setSortKey] = useState('score');
+  const [showAll, setShowAll] = useState(false);
+  const rows = useMemo(() => sortPlayers(players, sortKey, 'desc'), [players, sortKey]);
+  if (!players.length) return null;
+  const visible = showAll ? rows : rows.slice(0, 8);
+  return (
+    <section className="gd-players" aria-label="Players">
+      <div className="gd-players-head">
+        <h3 className="gd-section-title">Players</h3>
+        <label className="gd-sort">
+          <span className="gd-visually-hidden">Sort players by</span>
+          <select value={sortKey} onChange={(e) => setSortKey(e.target.value)}>
+            {PLAYER_SORTS.map((o) => <option key={o.key} value={o.key}>Sort: {o.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {visible.map((p) => {
+        const s = p.stats;
+        return (
+          <div key={`${p.team}|${p.name}`} className="gd-player-card" style={{ borderLeftColor: p.color }}>
+            <span className="gd-player-name"><strong>{p.name}</strong> <span className="gd-muted">{p.team}</span></span>
+            <strong className="gd-player-score">{scoreLine(s)}</strong>
+            <span className="gd-player-meta">
+              {s.totalShots} shots · 2PT {madeOf(s.twoMade, s.twoAtt)} · x {f1(s.xScore)}
+            </span>
+            <DiffPill value={s.diff} />
+          </div>
+        );
+      })}
+      {rows.length > 8 && (
+        <button type="button" className="gd-link-btn gd-show-all" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? 'Show fewer' : `Show all ${rows.length} players`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+/* ============================== one-page report ============================== */
+function ReportPage({ title, filterText, totals, teams, scorers, shots, colors }) {
+  const today = new Date().toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  const shownTeams = teams.slice(0, 4);
+  const rows = compareRows(shownTeams, true).filter((r) => r.label !== 'Avg distance');
+  const kpis = [
+    { label: 'Score', value: `${scoreLine(totals)} (${totals.score})`, sub: `${signed(totals.diff)} vs xScore ${f1(totals.xScore)}`, tone: totals.diff >= 0 ? 'up' : 'down' },
+    { label: 'Points', value: totals.points, sub: `${signed(totals.points - totals.xPoints)} vs xP ${f1(totals.xPoints)}`, tone: totals.points >= totals.xPoints ? 'up' : 'down' },
+    { label: 'Goals', value: totals.goals, sub: `${signed(totals.goals - totals.xGoals)} vs xG ${f1(totals.xGoals)}`, tone: totals.goals >= totals.xGoals ? 'up' : 'down' },
+    { label: 'Shots', value: totals.totalShots, sub: `${pct(totals.accuracy)} accuracy` },
+    { label: '2-pointers', value: totals.twoMade, sub: `${madeWithPct(totals.twoMade, totals.twoAtt)} scored / taken` },
+    { label: 'Misses', value: totals.misses, sub: 'wide, short, post, blocked' },
+  ];
+  return (
+    <div className="gd-report" style={{ width: REPORT_W, height: REPORT_H }}>
+      <header className="gd-report-head">
+        <div>
+          <div className="gd-report-kicker">GAA shot report</div>
+          <h1>{title}</h1>
+          <div className="gd-report-filters">{filterText}</div>
+        </div>
+        <div className="gd-report-brand">
+          <strong>Scorelect</strong>
+          <span>{today}</span>
+        </div>
+      </header>
+
+      <div className="gd-report-kpis">
+        {kpis.map((k) => (
+          <div key={k.label} className="gd-report-kpi">
+            <span className="gd-report-kpi-label">{k.label}</span>
+            <strong>{k.value}</strong>
+            <span className={`gd-report-kpi-sub ${k.tone ? `is-${k.tone}` : ''}`}>{k.sub}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="gd-report-body">
+        <div className="gd-report-pitch">
+          <div className="gd-report-section-title">Shot map · {shots.filter((s) => !s._noPos).length} shots</div>
+          <PitchMap shots={shots} colors={colors} width={290} height={352} small />
+          <div className="gd-report-legend">
+            {['point', 'goal', 'miss', 'blocked'].map((k) => (
+              <span key={k}><i style={{ background: colors[k] }} />{COLOR_LABELS[k]}</span>
+            ))}
+            <span><i className="is-placed" />Placed ball</span>
+          </div>
+        </div>
+
+        <div className="gd-report-side">
+          {shownTeams.length > 0 && (
+            <div>
+              <div className="gd-report-section-title">Team comparison</div>
+              <table className="gd-report-table">
+                <thead>
+                  <tr>
+                    <th />
+                    {shownTeams.map((t) => (
+                      <th key={t.name}><i style={{ background: t.color }} />{t.name}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.label}>
+                      <td className="is-label">{r.label}</td>
+                      {shownTeams.map((t, i) => (
+                        <td key={t.name} className={r.best === i ? 'is-best' : ''}>{r.get(t.stats)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="gd-report-scorers-wrap">
+        <div>
+            <div className="gd-report-section-title">Top scorers</div>
+            <table className="gd-report-table gd-report-scorers">
+              <thead>
+                <tr>
+                  <th>Player</th><th>Team</th><th>Score</th><th>Shots</th><th>Accuracy</th><th>2PT</th><th>xScore</th><th>+/-</th>
+                </tr>
+              </thead>
+              <tbody>
+                {scorers.slice(0, 10).map((p) => (
+                  <tr key={`${p.team}|${p.name}`}>
+                    <td className="is-label"><strong>{p.name}</strong></td>
+                    <td>{p.team}</td>
+                    <td>{scoreLine(p.stats)} ({p.stats.score})</td>
+                    <td>{p.stats.totalShots}</td>
+                    <td>{pct(p.stats.accuracy)}</td>
+                    <td>{madeOf(p.stats.twoMade, p.stats.twoAtt)}</td>
+                    <td>{f1(p.stats.xScore)}</td>
+                    <td className={p.stats.diff >= 0 ? 'is-up' : 'is-down'}>{signed(p.stats.diff)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+        </div>
+      </div>
+
+      <footer className="gd-report-foot">
+        <span>2-pointers: points scored from outside the 40m arc (45s are always 1 point). xP, xG and xScore are expected values from the Scorelect model.</span>
+        <span>scorelect.com</span>
+      </footer>
     </div>
   );
 }
 
-// Main dashboard component
+/* ============================== small modals ============================== */
+function ShotDetails({ shot, colors, onClose }) {
+  if (!shot) return null;
+  const ev = shot.ev;
+  const rows = [
+    ['Player', shot.playerName],
+    ['Team', shot.team],
+    ['Game', formatFixture(shot.gameName)],
+    ['Minute', shot.minute || '—'],
+    ['Action', shot.action || '—'],
+    ['Distance', `${f1(ev.dist)}m`],
+    ['Result', ev.scored ? `${ev.value} point${ev.value === 1 ? '' : 's'}${ev.twoPointer ? ' · 2-pointer' : ''}${ev.goals ? ' · goal' : ''}` : 'Not scored'],
+    ...(ev.isGoalAttempt ? [] : [['Outside the 40m arc', ev.twoPtZone ? 'Yes (worth 2)' : 'No']]),
+    [ev.isGoalAttempt ? 'xG' : 'xP', f2(ev.isGoalAttempt ? ev.xG : ev.xP)],
+    ['xScore', f2(ev.xP + ev.xG * 3)],
+    ['Foot', shot.foot || '—'],
+    ['Pressure', shot.pressure || '—'],
+    ['Position', typeof shot.position === 'string' ? shot.position : (shot.position?.type || '—')],
+  ];
+  return (
+    <>
+      <div className="gd-sheet-head">
+        <h2><i className="gd-dot" style={{ background: colors[shot.kind] }} />Shot details</h2>
+        <button type="button" className="gd-link-btn" onClick={onClose}>Close</button>
+      </div>
+      <dl className="gd-details">
+        {rows.map(([k, v]) => (
+          <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+/* ============================== page ============================== */
 export default function GAAAnalysisDashboard() {
-  const { state } = useLocation();
-  const { file, sport, filters } = state || {};
-  const { currentUser } = useAuth();
+  const location = useLocation();
   const navigate = useNavigate();
+  const isPhone = useIsPhone();
+  const { currentUser, loading: authLoading } = useAuth();
+  const { userRole } = useUser() || {};
+  const savedCtx = useContext(SavedGamesContext) || {};
+  const { datasets = {}, fetchFullGameData } = savedCtx;
   const { calibrationModel } = useCalibrationModel();
 
-  // persistent user settings
-  const [actionMapping, setActionMapping] = useState(
-    () => JSON.parse(localStorage.getItem('actionMapping')) || defaultMapping
+  const passed = location.state || {};
+
+  /* ----- data source ----- */
+  const [uploaded, setUploaded] = useState(() =>
+    passed.file?.games ? { name: passed.file.datasetName || 'Selected data', games: passed.file.games } : null
   );
-  const [markerColors, setMarkerColors] = useState(() => {
-    const stored = JSON.parse(localStorage.getItem('markerColors') || '{}');
-    return {
-      ...fallbackColors,
-      ...stored
-    };
+  const [selected, setSelected] = useState(() => {
+    if (passed.file?.games) return UPLOAD_KEY;
+    try { return localStorage.getItem(LAST_DATASET_KEY) || ''; } catch { return ''; }
   });
+  const [rawGames, setRawGames] = useState(() => (passed.file?.games ? passed.file.games : []));
+  const [loadingData, setLoadingData] = useState(false);
+  const [waitedForList, setWaitedForList] = useState(false);
+  const cacheRef = useRef({});
+  const fileInputRef = useRef(null);
 
-  // UI state
-  const [isGearModalOpen, setIsGearModalOpen] = useState(false);
-  const [appliedFilters, setAppliedFilters] = useState({
-    matchTeams: filters?.matchTeams || '',  
-    match: filters?.match || '',
-    team: filters?.team || '',
-    player: filters?.player || '',
-    action: filters?.action || ''
-  });
-  const [filterOptions, setFilterOptions] = useState({
-    matchTeams: [], matches: [], teams: [], players: [], actions: []
-  });
-  const [matchesData, setMatchesData] = useState([]);
-
-  // data
-  const [games, setGames] = useState([]);
-  const [summary, setSummary] = useState({
-    totalShots: 0,
-    totalGoals: 0,
-    totalPoints: 0,
-    totalMisses: 0,
-    totalTwoPointers: 0,
-    totalOnePointers: 0,
-    totalGoalPoints: 0,
-    totalPointScores: 0
-  });
-  const [teamAggregatedData, setTeamAggregatedData] = useState({});
-  const [teamScorers, setTeamScorers] = useState({});
+  /* ----- view state ----- */
+  const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, ...(passed.filters || {}) }));
+  const [colors, setColors] = useState(loadColors);
   const [selectedShot, setSelectedShot] = useState(null);
+  const [expanded, setExpanded] = useState(!isPhone);
+  const [dataSheetOpen, setDataSheetOpen] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [reportScale, setReportScale] = useState(1);
+  const captureRef = useRef(null);
 
-  // pitch scaling
-  const xScale = 6, yScale = 6;
-  const halfLineX = pitchWidth / 2;
-  const goalX = pitchWidth, goalY = pitchHeight / 2;
-
-  // Function to update a specific shot using unique identifier
-  const updateShotInGames = (translated) => {
-    setGames(prevGames => 
-      prevGames.map(game => ({
-        ...game,
-        gameData: game.gameData.map(shot => {
-          const isMatch = shot.x === selectedShot.x && 
-                         shot.y === selectedShot.y && 
-                         shot.minute === selectedShot.minute && 
-                         shot.playerName === selectedShot.playerName &&
-                         shot.action === selectedShot.action;
-          return isMatch ? translated : shot;
-        })
-      }))
-    );
-  };
-
-  // Dynamic filter options updater
-  const updateFilterOptions = (gamesData, currentFilters) => {
-    const mt = new Set(), m = new Set(), t = new Set(), p = new Set(), a = new Set();
-    const matchMap = new Map();
-
-    // Collect all MatchTeams (unfiltered) + build match map
-    gamesData.forEach(g => {
-      const matchId = g.gameId || g.gameName;
-      if (matchId) {
-        mt.add(getMatchTeams(matchId));
-      }
-    });
-
-    // Halves list respects the selected MatchTeams
-    let gamesForMatches = gamesData;
-    if (currentFilters.matchTeams) {
-      gamesForMatches = gamesData.filter(g =>
-        getMatchTeams(g.gameId || g.gameName) === currentFilters.matchTeams
-      );
-    }
-    gamesForMatches.forEach(g => {
-      const matchId = g.gameId || g.gameName;
-      if (matchId) {
-        m.add(matchId);
-        matchMap.set(matchId, { id: matchId, name: g.gameName || matchId, date: g.matchDate });
-      }
-    });
-
-    // Filter games for teams/players/actions by matchTeams AND match
-    let filteredGames = gamesData;
-    if (currentFilters.matchTeams) {
-      filteredGames = filteredGames.filter(g =>
-        getMatchTeams(g.gameId || g.gameName) === currentFilters.matchTeams
-      );
-    }
-    if (currentFilters.match) {
-      filteredGames = filteredGames.filter(g =>
-        (g.gameId || g.gameName) === currentFilters.match
-      );
-    }
-
-    filteredGames.forEach(g => {
-      (g.gameData || []).forEach(sh => {
-        if (currentFilters.team) {
-          if (sh.team === currentFilters.team) sh.playerName && p.add(sh.playerName);
-          sh.team && t.add(sh.team);
-          sh.action && a.add(sh.action);
-        } else {
-          sh.team && t.add(sh.team);
-          sh.playerName && p.add(sh.playerName);
-          sh.action && a.add(sh.action);
+  /* ----- access check (same rules as the old Analysis page) ----- */
+  useEffect(() => {
+    if (authLoading) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const snap = await getDoc(doc(firestore, 'adminSettings', 'config'));
+        const perm = (snap.exists() && snap.data().permissions?.analysis) || 0;
+        if (cancelled) return;
+        if (perm > 0 && !currentUser) {
+          await Swal.fire({ title: 'Sign In Required', text: 'Please sign in to continue.', icon: 'warning', ...SWAL });
+          navigate('/signin');
+        } else if ((perm === 1 && userRole !== 'free') || (perm === 2 && userRole !== 'premium')) {
+          await Swal.fire({ title: 'Access Denied', text: 'Insufficient permissions.', icon: 'error', ...SWAL });
+          navigate('/');
         }
-      });
-    });
-
-    if (currentFilters.player && !p.has(currentFilters.player)) {
-      p.add(currentFilters.player);
-    }
-
-    setFilterOptions({
-      matchTeams: Array.from(mt).sort(),
-      matches: Array.from(m),
-      teams: Array.from(t).sort(),
-      players: Array.from(p).sort(),
-      actions: Array.from(a).sort()
-    });
-    setMatchesData(Array.from(matchMap.values()));
-  };
-
-  // Fix for dynamicColors to ensure consistent object structure
-  const dynamicColors = useMemo(() => ({
-    goal: markerColors.goal || fallbackColors.goal,
-    point: markerColors.point || fallbackColors.point,
-    miss: markerColors.miss || fallbackColors.miss,
-    setplayscore: { 
-      fill: markerColors.setplayscore?.fill || fallbackColors.setplayscore.fill, 
-      stroke: 'white' 
-    },
-    setplaymiss: { 
-      fill: typeof markerColors.setplaymiss === 'object' 
-        ? markerColors.setplaymiss.fill 
-        : markerColors.setplaymiss || fallbackColors.setplaymiss.fill,
-      stroke: 'white'
-    },
-    'penalty goal': markerColors['penalty goal'] || fallbackColors['penalty goal'],
-    blocked: markerColors.blocked || fallbackColors.blocked
-  }), [markerColors]);
-
-  const dynamicLegendColors = useMemo(() => ({
-    goal: markerColors.goal || fallbackLegendColors.goal,
-    point: markerColors.point || fallbackLegendColors.point,
-    miss: markerColors.miss || fallbackLegendColors.miss,
-    setplayscore: { 
-      fill: markerColors.setplayscore?.fill || fallbackLegendColors.setplayscore.fill,
-      stroke: 'white' 
-    },
-    setplaymiss: { 
-      fill: typeof markerColors.setplaymiss === 'object' 
-        ? markerColors.setplaymiss.fill 
-        : markerColors.setplaymiss || fallbackLegendColors.setplaymiss.fill,
-      stroke: 'white'
-    },
-    'penalty goal': markerColors['penalty goal'] || fallbackLegendColors['penalty goal'],
-    blocked: markerColors.blocked || fallbackLegendColors.blocked
-  }), [markerColors]);
-
-  // INITIAL LOAD - Process games data without calculating xP/xG
-  useEffect(() => {
-    if (!file || sport !== 'GAA') {
-      Swal.fire({
-        title: 'No Data',
-        text: 'Invalid or no GAA dataset found.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      }).then(() => navigate('/analysis'));
-      return;
-    }
-    const processed = processGamesData(file.games || []);
-    setGames(processed);
-    updateFilterOptions(processed, {});
-  }, [file, sport, navigate]);
-
-  // Update filter options when filters change
-  useEffect(() => {
-    if (!file?.games) return;
-    updateFilterOptions(file.games, appliedFilters);
-  }, [appliedFilters.matchTeams, appliedFilters.match, appliedFilters.team, file?.games]);
-
-  // APPLY FILTERS & SUMMARY
-  useEffect(() => {
-    let filtered = file?.games || [];
-
-    if (appliedFilters.matchTeams) {
-      filtered = filtered.filter(g =>
-        getMatchTeams(g.gameId || g.gameName) === appliedFilters.matchTeams
-      );
-    }
-    
-    if (appliedFilters.match) {
-      filtered = filtered.filter(g => {
-        const matchId = g.gameId || g.gameName;
-        return matchId === appliedFilters.match;
-      });
-    }
-    
-    ['team','player','action'].forEach(f => {
-      if (appliedFilters[f]) {
-        filtered = filtered.map(g => ({
-          ...g,
-          gameData: (g.gameData||[]).filter(sh =>
-            f === 'player'
-              ? sh.playerName === appliedFilters.player
-              : sh[f] === appliedFilters[f]
-          )
-        }));
+      } catch (e) {
+        console.error('Permission check failed', e);
       }
-    });
-    
-    filtered = filtered.map(g => ({
-      ...g,
-      gameData: (g.gameData || []).map(sh => ({
-        ...sh,
-        match: g.gameName || g.gameId,
-        matchTeams: getMatchTeams(g.gameName || g.gameId)
-      }))
-    }));
+    })();
+    return () => { cancelled = true; };
+  }, [authLoading, currentUser, userRole, navigate]);
 
-    filtered = filtered.filter(g => (g.gameData||[]).length);
-    setGames(filtered);
-
-    const shots = flattenShots(filtered);
-    const s = { 
-      totalShots: 0, 
-      totalGoals: 0, 
-      totalPoints: 0,  // Total scoring value
-      totalMisses: 0, 
-      totalTwoPointers: 0,  // Count of 2-point shots
-      totalOnePointers: 0,  // Count of 1-point shots
-      totalGoalPoints: 0,   // Points from goals
-      totalPointScores: 0   // Just the pointed scores
-    };
-    
-    shots.forEach(sh => {
-      s.totalShots++;
-      const act = (sh.action || '').toString().toLowerCase().trim();
-      
-      if (act === 'goal' || act === 'penalty goal') {
-        s.totalGoals++;
-        s.totalGoalPoints += 3;
-        s.totalPoints += 3;
-      }
-      else if (act === 'point' || act === 'free' || act === 'offensive mark' || 
-               act === '45' || act === 'fortyfive') {
-        const pointValue = sh.pointValue || calculateTwoPointerValue(sh);
-        s.totalPointScores += pointValue;
-        s.totalPoints += pointValue;
-        
-        if (pointValue === 2) {
-          s.totalTwoPointers++;
-        } else {
-          s.totalOnePointers++;
-        }
-      }
-      else if (/miss|wide|short|blocked|post/.test(act)) {
-        s.totalMisses++;
-      }
-    });
-    
-    setSummary(s);
-  }, [file, appliedFilters, filterOptions.matches]);
-
-  // MAP SHOTS TO RENDER TYPES
-  const shotsWithRenderType = useMemo(
-    () => flattenShots(games).map(sh => ({
-      ...sh,
-      renderType: getRenderType(sh.action, actionMapping)
-    })),
-    [games, actionMapping]
+  /* ----- saved datasets ----- */
+  const datasetNames = useMemo(
+    () => Object.keys(datasets || {})
+      .filter((n) => {
+        const games = datasets[n]?.games || [];
+        return !games.length || !games.every((g) => g.sport && String(g.sport).toUpperCase() !== 'GAA');
+      })
+      .sort((a, b) => a.localeCompare(b)),
+    [datasets]
   );
 
-  // AGGREGATED TEAM DATA - Use backend xP/xG values
-  const aggregatedData = useMemo(() => {
-    const agg = {}, scorerMap = {}, distAcc = {};
-    
-  flattenShots(games).forEach(sh => {
-    const team = sh.team || 'Unknown';
-    const act = (sh.action || '').toString().toLowerCase().trim();
-    const name = sh.playerName || 'Unknown';
-    
-    // Initialize team if needed
-    if (!agg[team]) {
-      agg[team] = {
-        totalShots: 0,
-        successfulShots: 0,
-        points: 0,
-        goals: 0,
-        misses: 0,
-        freeAttempts: 0,
-        freeScored: 0,
-        offensiveMarkAttempts: 0,
-        offensiveMarkScored: 0,
-        fortyFiveAttempts: 0,
-        fortyFiveScored: 0,
-        twoPointerAttempts: 0,
-        twoPointerScored: 0,
-        totalTwoPointers: 0,
-        totalOnePointers: 0,
-        totalXP: 0,
-        totalXG: 0
-      };
-      distAcc[team] = 0;
-      scorerMap[team] = {};
-    }
-    
-    // Initialize player if needed
-    if (!scorerMap[team][name]) {
-      scorerMap[team][name] = {
-        goals: 0,
-        points: 0,
-        twoPointers: 0,
-        onePointers: 0,
-        shots: 0,
-        misses: 0,
-        distAcc: 0,
-        xP: 0,
-        xG: 0
-      };
-    }
-    
-    // Update shot count and distance (ONCE)
-    agg[team].totalShots++;
-    const tShot = translateShotToOneSide(sh, halfLineX, goalX, goalY);
-    distAcc[team] += tShot.distMeters || 0;
-
-    // per-player shot count + distance
-    scorerMap[team][name].shots++;
-    scorerMap[team][name].distAcc += tShot.distMeters || 0;
-    
-    // Determine attempt type
-    const isGoalAttempt = act.includes('goal');
-    const isPointAttempt = !isGoalAttempt;
-    
-    // ALWAYS add expected values (regardless of outcome)
-    if (isPointAttempt) {
-  // Base probability from the model (0-1), scaled to expected *points*.
-  // Multiplier is based on DISTANCE/type, not on whether the shot scored —
-  // so a 40m+ wide/short/post/blocked still contributes doubled expected points.
-      const baseXP = calculateXP(sh, tShot.distMeters, calibrationModel);
-      const isFrom45 = act.includes('45') || act.includes('fortyfive');
-      const twoPtMultiplier = (tShot.distMeters >= 40 && !isFrom45) ? 2 : 1;
-      const xpVal = baseXP * twoPtMultiplier;
-      agg[team].totalXP += xpVal;
-      scorerMap[team][name].xP += xpVal;
-    } else {
-      const xgVal = calculateXG(sh, tShot.distMeters, calibrationModel);
-      agg[team].totalXG += xgVal;
-      scorerMap[team][name].xG += xgVal;
-    }
-    
-    // Determine if this is a scoring shot or miss
-    const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive', 'goal', 'penalty goal'];
-    const isScoring = scoringActions.some(action => act.includes(action));
-    const isMiss = /miss|wide|short|blocked|post/.test(act);
-    
-    // Handle GOALS scored
-    if (act.includes('goal') && !isMiss) {
-      agg[team].goals++;
-      agg[team].successfulShots++;
-      scorerMap[team][name].goals++;
-    }
-    // Handle POINTS scored (everything except goals)
-    else if (isScoring && !isMiss && !act.includes('goal')) {
-      const pointValue = sh.pointValue || calculateTwoPointerValue(sh);
-      
-      agg[team].successfulShots++;
-      agg[team].points += pointValue;
-      scorerMap[team][name].points += pointValue;
-      
-      // Track point types
-      if (pointValue === 2) {
-        agg[team].totalTwoPointers++;
-        scorerMap[team][name].twoPointers++;
-      } else {
-        agg[team].totalOnePointers++;
-        scorerMap[team][name].onePointers++;
-      }
-      
-      // Track specific shot types
-      if (act === 'free') {
-        agg[team].freeScored++;
-      } else if (act === 'offensive mark') {
-        agg[team].offensiveMarkScored++;
-      } else if (act === '45' || act === 'fortyfive') {
-        agg[team].fortyFiveScored++;
-      }
-    }
-    // Handle misses
-    else if (isMiss) {
-      agg[team].misses++;
-      scorerMap[team][name].misses++;
-    }
-    
-    // Track attempts (including misses)
-    if (act.includes('free')) agg[team].freeAttempts++;
-    if (act.includes('offensive mark')) agg[team].offensiveMarkAttempts++;
-    if (act.includes('45') || act.includes('fortyfive')) agg[team].fortyFiveAttempts++;
-    
-    // Track 2-point attempts (must be ≥40m and not a 45 and not a goal)
-    if (tShot.distMeters >= 40 && !act.includes('45') && !act.includes('fortyfive') && !act.includes('goal')) {
-      const eligibleActions = ['point', 'free', 'wide', 'short', 'post', 'blocked'];
-      if (eligibleActions.some(a => act.includes(a))) {
-        agg[team].twoPointerAttempts++;
-        if (!isMiss) {
-          agg[team].twoPointerScored++;
-        }
-      }
-    }
-  });
-    
-    // Calculate averages
-    Object.keys(agg).forEach(team => {
-      agg[team].avgDistance = agg[team].totalShots > 0
-        ? (distAcc[team] / agg[team].totalShots).toFixed(2)
-        : '0.00';
-      Object.keys(scorerMap[team]).forEach(name => {
-        const sp = scorerMap[team][name];
-        sp.avgDist = sp.shots > 0 ? (sp.distAcc / sp.shots).toFixed(2) : '0.00';
-      });
-    });
-    
-    return { aggregator: agg, scorersMap: scorerMap };
-  }, [games, halfLineX, goalX, goalY, calibrationModel]);
-
+  // Give the saved-games list a moment to arrive before saying there is none
   useEffect(() => {
-    setTeamAggregatedData(aggregatedData.aggregator);
-    setTeamScorers(aggregatedData.scorersMap);
-  }, [aggregatedData]);
+    const t = setTimeout(() => setWaitedForList(true), 4000);
+    return () => clearTimeout(t);
+  }, []);
 
-  // RECALC xP/xG - Server-side only
-  const handleRecalculate = async () => {
-    try {
-      const uid = currentUser?.uid;
-      if (!uid) throw new Error('Not logged in');
+  // Choose a dataset: last used, else the first saved one
+  useEffect(() => {
+    if (selected === UPLOAD_KEY && uploaded) return;
+    if (!datasetNames.length) return;
+    if (!selected || !datasetNames.includes(selected)) setSelected(datasetNames[0]);
+  }, [datasetNames, selected, uploaded]);
 
-      const payload = {
-        user_id: uid,
-        training_dataset: 'GAA All Shots',
-        target_dataset: file.datasetName || 'DefaultDataset'
-      };
-      
-      const res = await axios.post(`${BASE_API_URL}/recalculate-target-xpoints`, payload);
-      
-      if (res.data.success) {
-        Swal.fire({
-          title: 'Recalculation Complete',
-          text: 'xP/xG values have been updated.',
-          icon: 'success',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
+  // Load every game of the chosen dataset at the same time
+  useEffect(() => {
+    if (!selected || selected === UPLOAD_KEY) return undefined;
+    const ds = datasets[selected];
+    if (!ds) return undefined;
+    if (cacheRef.current[selected]) {
+      setRawGames(cacheRef.current[selected]);
+      return undefined;
+    }
+    let cancelled = false;
+    setLoadingData(true);
+    (async () => {
+      const list = ds.games || [];
+      const results = await Promise.allSettled(
+        list.map((g) => (fetchFullGameData ? fetchFullGameData(g.gameId || g.gameName) : Promise.resolve(g)))
+      );
+      if (cancelled) return;
+      let failed = 0;
+      const games = [];
+      results.forEach((r, i) => {
+        if (r.status !== 'fulfilled' || !r.value) { failed += 1; return; }
+        const full = r.value;
+        games.push({
+          ...list[i],
+          ...full,
+          gameId: full.gameId || list[i].gameId || full.gameName || list[i].gameName,
+          gameName: full.gameName || list[i].gameName,
+          matchDate: full.matchDate || list[i].matchDate,
+          analysisType: full.analysisType || list[i].analysisType || 'pitch',
         });
-        
-        // Reload the games data
-        const load = await axios.post(`${BASE_API_URL}/load-games`, { uid });
-        const updated = load.data.filter(g => g.datasetName === file.datasetName);
-        setGames(processGamesData(updated));
-      } else {
-        throw new Error('Server recalculation failed');
+      });
+      cacheRef.current[selected] = games;
+      setRawGames(games);
+      setLoadingData(false);
+      try { localStorage.setItem(LAST_DATASET_KEY, selected); } catch { /* private mode */ }
+      if (failed) {
+        Swal.fire({ toast: true, position: 'top', timer: 3500, showConfirmButton: false, icon: 'warning', title: `${failed} game${failed === 1 ? '' : 's'} could not be loaded`, ...SWAL });
       }
+    })();
+    return () => { cancelled = true; };
+  }, [selected, datasets, fetchFullGameData]);
+
+  const chooseDataset = (name) => {
+    if (name === selected) return;
+    setFilters(EMPTY_FILTERS);
+    setSelectedShot(null);
+    if (name === UPLOAD_KEY) setRawGames(uploaded?.games || []);
+    setSelected(name);
+  };
+
+  const onUploadFile = (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const games = parseUpload(String(reader.result || ''), file.name);
+        const label = file.name.replace(/\.(json|csv)$/i, '');
+        setUploaded({ name: label, games });
+        setFilters(EMPTY_FILTERS);
+        setSelectedShot(null);
+        setRawGames(games);
+        setSelected(UPLOAD_KEY);
+        setDataSheetOpen(false);
+      } catch (err) {
+        Swal.fire({ title: 'Could not read that file', text: err.message || 'Please upload a JSON or CSV export from Scorelect.', icon: 'error', ...SWAL });
+      }
+    };
+    reader.readAsText(file);
+  };
+  const openUpload = () => fileInputRef.current && fileInputRef.current.click();
+
+  /* ----- shots, filters, stats ----- */
+  const allShots = useMemo(() => normaliseGames(rawGames, calibrationModel), [rawGames, calibrationModel]);
+
+  const options = useMemo(() => {
+    const uniq = (arr) => [...new Set(arr.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
+    const byFixture = filterShots(allShots, filters, ['matchTeams']);
+    const gameMap = new Map();
+    byFixture.forEach((s) => {
+      if (!gameMap.has(s.gameId)) gameMap.set(s.gameId, { id: s.gameId, name: s.gameName, date: s.matchDate });
+    });
+    const games = [...gameMap.values()].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    const forTeams = filterShots(allShots, filters, ['matchTeams', 'game']);
+    const forPlayers = filterShots(allShots, filters, ['matchTeams', 'game', 'team']);
+    const forActions = filterShots(allShots, filters, ['matchTeams', 'game', 'team', 'player']);
+    return {
+      matchTeams: uniq(allShots.map((s) => s.matchTeams)),
+      games,
+      teams: uniq(forTeams.map((s) => s.team)),
+      players: uniq(forPlayers.map((s) => s.playerName)),
+      actions: uniq(forActions.map((s) => s.action)),
+    };
+  }, [allShots, filters]);
+
+  const shots = useMemo(() => filterShots(allShots, filters), [allShots, filters]);
+  const totals = useMemo(() => statsFor(shots), [shots]);
+
+  const teamColor = useMemo(() => {
+    const names = [...new Set(allShots.map((s) => s.team))].sort();
+    const m = {};
+    names.forEach((n, i) => { m[n] = TEAM_COLORS[i % TEAM_COLORS.length]; });
+    return m;
+  }, [allShots]);
+
+  const teams = useMemo(() => {
+    const g = groupStats(shots, (s) => s.team);
+    return [...g.entries()]
+      .map(([name, list]) => ({ name, color: teamColor[name], stats: statsFor(list) }))
+      .sort((a, b) => b.stats.score - a.stats.score || a.name.localeCompare(b.name));
+  }, [shots, teamColor]);
+
+  const players = useMemo(() => {
+    const g = groupStats(shots, (s) => `${s.team}|${s.playerName}`);
+    return [...g.entries()].map(([k, list]) => {
+      const [team, name] = k.split('|');
+      return { team, name, color: teamColor[team], stats: statsFor(list) };
+    });
+  }, [shots, teamColor]);
+
+  const scorers = useMemo(() => sortPlayers(players, 'score', 'desc'), [players]);
+
+  const setFilter = (key, value) => {
+    setFilters((prev) => {
+      const next = { ...prev, [key]: value };
+      if (key === 'matchTeams') { next.game = ''; next.player = ''; }
+      if (key === 'game' || key === 'team') next.player = '';
+      return next;
+    });
+  };
+  const resetFilters = () => setFilters(EMPTY_FILTERS);
+  const activeCount = Object.values(filters).filter(Boolean).length;
+
+  const gameById = useMemo(() => {
+    const m = {};
+    options.games.forEach((g) => { m[g.id] = g; });
+    return m;
+  }, [options.games]);
+
+  const chips = [
+    filters.matchTeams && { key: 'matchTeams', label: formatFixture(filters.matchTeams) },
+    filters.game && { key: 'game', label: gameById[filters.game] ? gameLabel(gameById[filters.game]) : filters.game },
+    filters.team && { key: 'team', label: filters.team },
+    filters.player && { key: 'player', label: filters.player },
+    filters.action && { key: 'action', label: filters.action },
+  ].filter(Boolean);
+
+  const datasetLabel = selected === UPLOAD_KEY ? (uploaded?.name || 'Uploaded file') : selected;
+  const gameCount = useMemo(() => new Set(allShots.map((s) => s.gameId)).size, [allShots]);
+  const datasetMeta = (name) => {
+    const n = datasets[name]?.games?.length || 0;
+    return `${n} game${n === 1 ? '' : 's'}`;
+  };
+  const filterText = chips.length ? chips.map((c) => c.label).join(' · ') : 'All matches · all teams · all players';
+
+  /* ----- colours ----- */
+  const saveColors = () => {
+    try { localStorage.setItem(COLORS_KEY, JSON.stringify(colors)); } catch { /* ignore */ }
+    setSettingsOpen(false);
+  };
+
+  /* ----- report ----- */
+  const openReport = () => {
+    const availW = window.innerWidth - (isPhone ? 24 : 120);
+    const availH = window.innerHeight - (isPhone ? 150 : 170);
+    // Laptop: whole page fits on screen. Phone: fit the width and scroll down.
+    setReportScale(Math.min(1, availW / REPORT_W, isPhone ? 1 : availH / REPORT_H));
+    setReportOpen(true);
+  };
+
+  const downloadPdf = async () => {
+    const el = captureRef.current;
+    if (!el) return;
+    setIsDownloading(true);
+    try {
+      const canvas = await html2canvas(el, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        logging: false,
+        windowWidth: REPORT_W + 200,
+        windowHeight: REPORT_H + 200,
+      });
+      const img = canvas.toDataURL('image/jpeg', 0.94);
+      const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+      const w = pdf.internal.pageSize.getWidth();
+      const h = pdf.internal.pageSize.getHeight();
+      pdf.addImage(img, 'JPEG', 0, 0, w, h);
+      const safe = String(datasetLabel || 'gaa').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+      pdf.save(`scorelect-${safe || 'gaa'}-report.pdf`);
     } catch (e) {
       console.error(e);
-      Swal.fire({
-        title: 'Error',
-        text: 'Failed to recalculate xP/xG values.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.fire({ title: 'Error', text: 'Failed to create the PDF.', icon: 'error', ...SWAL });
+    } finally {
+      setIsDownloading(false);
     }
   };
 
-  // SHOT CLICK HANDLER
-  const handleShotClick = (shot) => {
-    const translated = translateShotToOneSide(shot, halfLineX, goalX, goalY);
-    translated.match = shot.match;              // <-- preserve
-    translated.matchTeams = shot.matchTeams;
-    const act = (translated.action || '').toString().toLowerCase().trim();
-    const isGoalAttempt = act.includes('goal');
+  /* ----- states ----- */
+  const noData = !uploaded && datasetNames.length === 0;
+  const stillLooking = noData && (!waitedForList || savedCtx.loading);
+  const showLoading = loadingData || stillLooking;
 
-    // Compute xP / xG the same way the aggregated Stats section does
-    if (isGoalAttempt) {
-      const baseXG = calculateXG(translated, translated.distMeters, calibrationModel);
-      translated.xScore = baseXG * 3;    // expected points from the goal attempt
-      translated.xGoals = baseXG;   
-    } else {
-      const baseXP = calculateXP(translated, translated.distMeters, calibrationModel);
-      translated.xP = baseXP;
-      const isFrom45 = act.includes('45') || act.includes('fortyfive');
-      const twoPtMultiplier = (translated.distMeters >= 40 && !isFrom45) ? 2 : 1;
-      translated.xScore = baseXP * twoPtMultiplier;
-    }
+  /* ============================== pieces ============================== */
+  const tiles = [
+    { label: 'Score', value: totals.score, sub: isPhone ? `${signed(totals.diff)} vs exp.` : `${signed(totals.diff)} vs xScore ${f1(totals.xScore)}`, tone: totals.diff >= 0 ? 'up' : 'down' },
+    { label: 'Points', value: totals.points, sub: `${signed(totals.points - totals.xPoints)} vs xP${isPhone ? '' : ` ${f1(totals.xPoints)}`}`, tone: totals.points >= totals.xPoints ? 'up' : 'down' },
+    { label: 'Goals', value: totals.goals, sub: `${signed(totals.goals - totals.xGoals)} vs xG${isPhone ? '' : ` ${f1(totals.xGoals)}`}`, tone: totals.goals >= totals.xGoals ? 'up' : 'down' },
+    { label: 'Shots', value: totals.totalShots, sub: `${pct(totals.accuracy)} accuracy` },
+    { label: '2-Pointers', value: totals.twoMade, sub: madeWithPct(totals.twoMade, totals.twoAtt), accent: true },
+    { label: 'Misses', value: totals.misses, sub: isPhone ? `of ${totals.totalShots} shots` : 'wide, short, post, blocked', danger: true },
+  ];
 
-    setSelectedShot(translated);
-  };
-    //setSelectedShot(translateShotToOneSide(shot, halfLineX, goalX, goalY));
+  const tilesEl = (
+    <section className="gd-tiles" aria-label="Totals">
+      {tiles.map((t) => (
+        <div key={t.label} className="gd-tile">
+          <span className="gd-tile-label">{t.label}</span>
+          <span className={`gd-tile-value ${t.accent ? 'is-accent' : ''} ${t.danger ? 'is-danger' : ''}`}>{t.value}</span>
+          <span className={`gd-tile-sub ${t.tone ? `is-${t.tone}` : ''}`}>{t.sub}</span>
+        </div>
+      ))}
+    </section>
+  );
 
-  // Toggle touch status for a specific shot
-  {/*const toggleShotTouchStatus = (shot) => {
-    const updatedShot = {
-      ...shot,
-      touchedInFlight: !shot.touchedInFlight,
-      pointValue: calculateTwoPointerValue({
-        ...shot,
-        touchedInFlight: !shot.touchedInFlight
-      })
-    };*/}
+  const filterSelects = (
+    <>
+      <label className="gd-field">
+        <span>Match</span>
+        <select value={filters.matchTeams} onChange={(e) => setFilter('matchTeams', e.target.value)}>
+          <option value="">All matches</option>
+          {options.matchTeams.map((m) => <option key={m} value={m}>{formatFixture(m)}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Game</span>
+        <select value={filters.game} onChange={(e) => setFilter('game', e.target.value)}>
+          <option value="">All games ({options.games.length})</option>
+          {options.games.map((g) => <option key={g.id} value={g.id}>{gameLabel(g)}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Team</span>
+        <select value={filters.team} onChange={(e) => setFilter('team', e.target.value)}>
+          <option value="">All teams</option>
+          {options.teams.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Player</span>
+        <select value={filters.player} onChange={(e) => setFilter('player', e.target.value)} disabled={!options.players.length}>
+          <option value="">All players</option>
+          {options.players.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Action</span>
+        <select value={filters.action} onChange={(e) => setFilter('action', e.target.value)}>
+          <option value="">All actions</option>
+          {options.actions.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+      </label>
+    </>
+  );
 
-    // Toggle or Update status for a specific shot
-  const toggleShotTouchStatus = (shot) => {
-    // 1. Define 'translated' here so the lines below can see it
-    const translated = translateShotToOneSide(shot, halfLineX, goalX, goalY);
-    
-    // 2. Update the main data state
-    updateShotInGames(translated);
-    
-    // 3. Update the modal/sidebar view
-    setSelectedShot(translated);
-    
-    // 4. Get the point value for any logic below
-    const pointValue = translated.pointValue;
-  };
+  const hiddenInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept=".json,.csv,application/json,text/csv"
+      className="gd-visually-hidden"
+      onChange={onUploadFile}
+      tabIndex={-1}
+      aria-hidden="true"
+    />
+  );
 
-  // RENDER SELECTED SHOT DETAILS
-  function renderSelectedShotDetails() {
-    if (!selectedShot) return null;
-    
-    const pointValue = selectedShot.pointValue || calculateTwoPointerValue(selectedShot);
-    const distanceFromGoal = selectedShot.distMeters || calculateDistanceFromGoalLine(
-      selectedShot.x || 0, 
-      selectedShot.y || 0, 
-      145, 
-      88
-    );
-    const isScoring = ['point', 'goal', 'free', 'offensive mark', '45', 'fortyfive'].some(
-      act => (selectedShot.action || '').toLowerCase().includes(act)
-    );
-    
-    return (
-      <div>
-        <h2 className="gaa-modal-title">Shot Details</h2>
-        <div className="gaa-modal-body">
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Team:</span>
-            <span className="gaa-stat-value">{selectedShot.team || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Match:</span>
-            <span className="gaa-stat-value">{selectedShot.match || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Player:</span>
-            <span className="gaa-stat-value">{selectedShot.playerName || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Minute:</span>
-            <span className="gaa-stat-value">{selectedShot.minute || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Action:</span>
-            <span className="gaa-stat-value">{selectedShot.action || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Distance from Goal:</span>
-            <span className="gaa-stat-value">{distanceFromGoal.toFixed(1)} m</span>
-          </div>
-          
-          {isScoring && (
+  const iconDownload = (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 4v12M6 11l6 6 6-6M4 20h16" /></svg>
+  );
+  const iconUpload = (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16" /></svg>
+  );
+  const iconData = (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6" /></svg>
+  );
+  const iconCog = (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1" /></svg>
+  );
+
+  const emptyState = (
+    <section className="gd-card gd-empty">
+      <h2>No data yet</h2>
+      <p>Tag a match and save it, or upload a JSON or CSV export from Scorelect.</p>
+      <div className="gd-empty-actions">
+        <button type="button" className="gd-btn gd-btn-primary" onClick={openUpload}>{iconUpload}Upload a file</button>
+        <button type="button" className="gd-btn" onClick={() => navigate('/pitch')}>Tag a match</button>
+      </div>
+    </section>
+  );
+
+  const loadingState = (
+    <section className="gd-card gd-empty" aria-busy="true">
+      <div className="gd-spinner" />
+      <p>{loadingData ? `Loading ${datasetLabel}…` : 'Finding your saved data…'}</p>
+    </section>
+  );
+
+  const noShots = !showLoading && !noData && allShots.length > 0 && shots.length === 0;
+
+  /* ============================== layouts ============================== */
+  const laptop = (
+    <>
+      <header className="gd-header">
+        <h1 className="gd-title">GAA Analysis</h1>
+        <div className="gd-data-picker">
+          <span className="gd-data-icon">{iconData}</span>
+          <span className="gd-muted">Data</span>
+          <select
+            aria-label="Dataset"
+            value={selected}
+            onChange={(e) => chooseDataset(e.target.value)}
+            disabled={!datasetNames.length && !uploaded}
+          >
+            {!datasetNames.length && !uploaded && <option value="">No saved data</option>}
+            {datasetNames.map((n) => <option key={n} value={n}>{n} · {datasetMeta(n)}</option>)}
+            {uploaded && <option value={UPLOAD_KEY}>Uploaded: {uploaded.name}</option>}
+          </select>
+          <button type="button" className="gd-upload-btn" onClick={openUpload}>{iconUpload}Upload file</button>
+        </div>
+        <div className="gd-spacer" />
+        <button type="button" className="gd-btn" onClick={openReport} disabled={!shots.length}>{iconDownload}Report / PDF</button>
+        <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
+      </header>
+
+      {noData && !stillLooking ? emptyState : showLoading ? loadingState : (
+        <>
+          <section className="gd-filter-bar" aria-label="Filters">
+            {filterSelects}
+            <div className="gd-spacer" />
+            <button type="button" className="gd-link-btn" onClick={resetFilters} disabled={!activeCount}>Reset filters</button>
+          </section>
+
+          {tilesEl}
+
+          {noShots ? (
+            <section className="gd-card gd-empty"><p>No shots match these filters.</p>
+              <button type="button" className="gd-btn" onClick={resetFilters}>Reset filters</button></section>
+          ) : (
             <>
-              {/*<div className={`gaa-stat-row ${selectedShot.touchedInFlight ? 'highlight-touched' : ''}`}>
-                <span className="gaa-stat-label">Touch Status:</span>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <span className="gaa-stat-value" style={{ 
-                    color: selectedShot.touchedInFlight ? '#FF6B6B' : '#50FA7B',
-                    fontWeight: 'bold'
-                  }}>
-                    {selectedShot.touchedInFlight ? 'TOUCHED' : 'UNTOUCHED'}
-                  </span>
-                  <button
-                    className={`touch-toggle-btn ${selectedShot.touchedInFlight ? 'touched' : 'untouched'}`}
-                    onClick={() => toggleShotTouchStatus(selectedShot)}
-                  >
-                    {selectedShot.touchedInFlight ? 'MARK UNTOUCHED' : 'MARK TOUCHED'}
-                  </button>
+              <div className="gd-main">
+                <section className="gd-card gd-pitch-card" aria-label="Shot map">
+                  <PitchMap shots={shots} colors={colors} onShotClick={setSelectedShot} />
+                  <Legend colors={colors} note="· click a shot for details" />
+                </section>
+                <div className="gd-side">
+                  <TeamComparison teams={teams} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
+                  <section className="gd-card gd-scorers" aria-label="Top scorers">
+                    <h3 className="gd-card-title">Top scorers</h3>
+                    {scorers.slice(0, 5).map((p) => (
+                      <div key={`${p.team}|${p.name}`} className="gd-scorer-row">
+                        <span><strong>{p.name}</strong> <span className="gd-muted">{p.team}</span></span>
+                        <span>{scoreLine(p.stats)} ({p.stats.score})</span>
+                        <span className="gd-muted">x {f1(p.stats.xScore)}</span>
+                        <span><DiffPill value={p.stats.diff} /></span>
+                      </div>
+                    ))}
+                  </section>
                 </div>
-              </div>*/}
-              <div className={`gaa-stat-row ${pointValue === 2 ? 'highlight-two-pointer' : pointValue === 3 ? 'highlight-goal' : ''}`}>
-                <span className="gaa-stat-label">Point Value:</span>
-                <span className="gaa-stat-value" style={{ 
-                  color: pointValue === 3 ? '#FFFF33' : pointValue === 2 ? '#FFFF33' : '#50FA7B',
-                  fontWeight: 'bold',
-                  fontSize: '1.2em'
-                }}>
-                  {pointValue} point{pointValue !== 1 ? 's' : ''}
-                  {pointValue === 2 && <span className="two-pointer-badge">2PT</span>}
-                  {pointValue === 3 && <span className="two-pointer-badge" style={{background: 'linear-gradient(45deg, #FFD700, #FFA500)'}}>GOAL</span>}
-                </span>
               </div>
+              <PlayerTable players={players} />
             </>
           )}
-          
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Foot:</span>
-            <span className="gaa-stat-value">{selectedShot.foot || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Pressure:</span>
-            <span className="gaa-stat-value">{selectedShot.pressure || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">Position:</span>
-            <span className="gaa-stat-value">{selectedShot.position || 'N/A'}</span>
-          </div>
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">xP:</span>
-            <span className="gaa-stat-value">
-              {typeof selectedShot.xP === 'number'
-                ? selectedShot.xP.toFixed(2)
-                : (typeof selectedShot.xPoints === 'number' ? selectedShot.xPoints.toFixed(2) : 'N/A')}
-            </span>
-          </div>
-          {/*<div className="gaa-stat-row">
-            <span className="gaa-stat-label">xPoints:</span>
-            <span className="gaa-stat-value">{typeof selectedShot.xPoints === 'number' ? selectedShot.xPoints.toFixed(2) : 'N/A'}</span>
-          </div>*/}
-          {(selectedShot.action || '').toLowerCase().includes('goal') && (
-            <div className="gaa-stat-row">
-              <span className="gaa-stat-label">xG:</span>
-              <span className="gaa-stat-value">
-                {typeof selectedShot.xGoals === 'number' ? selectedShot.xGoals.toFixed(2) : 'N/A'}
-              </span>
-            </div>
-          )}
-          <div className="gaa-stat-row">
-            <span className="gaa-stat-label">xScore:</span>
-            <span className="gaa-stat-value">
-              {typeof selectedShot.xScore === 'number' ? selectedShot.xScore.toFixed(2) : 'N/A'}
-            </span>
-          </div>
-          {selectedShot.model_type && (
-            <div className="gaa-stat-row">
-              <span className="gaa-stat-label">Model:</span>
-              <span className="gaa-stat-value">{selectedShot.model_type}</span>
-            </div>
-          )}
-        </div>
-        
-        {isScoring && (
-          <div style={{ 
-            padding: '10px', 
-            background: 'rgba(115, 63, 170, 0.1)', 
-            borderRadius: '5px',
-            marginBottom: '15px',
-            textAlign: 'center'
-          }}>
-            {/*<small style={{ color: 'var(--gray-dark)' }}>
-              Use the toggle button above to mark whether this shot was touched in flight
-            </small>*/}
-          </div>
-        )}
-      </div>
-    );
-  }
+        </>
+      )}
+    </>
+  );
 
-  const formatCategory = (a,s) => `${a} (${s} Scored)`;
+  const phone = (
+    <>
+      <header className="gd-header">
+        <h1 className="gd-title">GAA Analysis</h1>
+        <div className="gd-spacer" />
+        <button type="button" className="gd-icon-btn" onClick={openReport} disabled={!shots.length} aria-label="Report and PDF">{iconDownload}</button>
+        <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
+      </header>
+
+      <button type="button" className="gd-data-button" onClick={() => setDataSheetOpen(true)}>
+        <span className="gd-data-icon">{iconData}</span>
+        <span className="gd-data-text">
+          <span className="gd-data-kicker">DATA</span>
+          <strong>{noData ? (stillLooking ? 'Loading…' : 'No data yet') : `${datasetLabel} · ${gameCount} game${gameCount === 1 ? '' : 's'}`}</strong>
+        </span>
+        <span className="gd-data-change">Change</span>
+      </button>
+
+      {noData && !stillLooking ? emptyState : showLoading ? loadingState : (
+        <>
+          <div className="gd-chips">
+            <button type="button" className="gd-chip gd-chip-main" onClick={() => setFilterSheetOpen(true)}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M4 6h16M7 12h10M10 18h4" /></svg>
+              Filters{activeCount ? ` · ${activeCount}` : ''}
+            </button>
+            {chips.map((c) => (
+              <button key={c.key} type="button" className="gd-chip is-active" onClick={() => setFilter(c.key, '')} aria-label={`Remove filter ${c.label}`}>
+                {c.label} <b aria-hidden="true">×</b>
+              </button>
+            ))}
+            {!chips.length && <span className="gd-chip is-idle">All shots</span>}
+          </div>
+
+          {tilesEl}
+
+          {noShots ? (
+            <section className="gd-card gd-empty"><p>No shots match these filters.</p>
+              <button type="button" className="gd-btn" onClick={resetFilters}>Reset filters</button></section>
+          ) : (
+            <>
+              <section className="gd-card gd-pitch-card" aria-label="Shot map">
+                <div className="gd-card-head"><h3 className="gd-card-title">Shot map</h3><span className="gd-muted">tap a shot for details</span></div>
+                <PitchMap shots={shots} colors={colors} vertical onShotClick={setSelectedShot} />
+                <Legend colors={colors} />
+              </section>
+              <TeamComparison teams={teams} expanded={expanded} onToggle={() => setExpanded((v) => !v)} isPhone />
+              <PlayerCards players={players} />
+            </>
+          )}
+        </>
+      )}
+    </>
+  );
+
+  const sheetClass = isPhone ? 'gd-modal is-sheet' : 'gd-modal';
+  const overlayClass = isPhone ? 'gd-overlay is-sheet' : 'gd-overlay';
 
   return (
-    <ErrorBoundary>
-      <div className="gaa-dashboard">
-        <div className="gaa-dashboard-header">
-          <h1>GAA Analysis Dashboard</h1>
+    <div className={`gd-page ${isPhone ? 'is-phone' : ''}`}>
+      {hiddenInput}
+      {isPhone ? phone : laptop}
+
+      {/* Shot details */}
+      <Modal isOpen={!!selectedShot} onRequestClose={() => setSelectedShot(null)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Shot details">
+        <ShotDetails shot={selectedShot} colors={colors} onClose={() => setSelectedShot(null)} />
+      </Modal>
+
+      {/* Phone: choose data */}
+      <Modal isOpen={dataSheetOpen} onRequestClose={() => setDataSheetOpen(false)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Choose data">
+        <div className="gd-sheet-head">
+          <h2>Choose data</h2>
+          <button type="button" className="gd-link-btn" onClick={() => setDataSheetOpen(false)}>Done</button>
         </div>
-
-        <div className="gaa-controls-bar">
-          <div className="gaa-controls-group">
-                    {/* NEW: Match filter (MatchTeams) */}
-            <select
-              className="gaa-filter-select"
-              value={appliedFilters.matchTeams}
-              onChange={e => {
-                const newMatchTeams = e.target.value;
-                setAppliedFilters(prev => ({
-                  ...prev,
-                  matchTeams: newMatchTeams,
-                  match: '',
-                  player: ''
-                }));
-              }}
-            >
-              <option value="">All Matches</option>
-              {filterOptions.matchTeams.map(mt => (
-                <option key={mt} value={mt}>{mt}</option>
-              ))}
-            </select>
-
-            <select
-              className="gaa-filter-select"
-              value={appliedFilters.match}
-              onChange={e => {
-                const newMatch = e.target.value;
-                setAppliedFilters(prev => ({ 
-                  ...prev, 
-                  match: newMatch,
-                  player: ''
-                }));
-              }}
-            >
-              <option value="">All Halves</option>
-              {matchesData.map((match) => (
-                <option key={match.id} value={match.id}>
-                  {match.name || match.id}
-                  {match.date && ` (${new Date(match.date).toLocaleDateString()})`}
-                </option>
-              ))}
-            </select>
-            <select
-              className="gaa-filter-select"
-              value={appliedFilters.team}
-              onChange={e => {
-                const newTeam = e.target.value;
-                setAppliedFilters(prev => ({ 
-                  ...prev, 
-                  team: newTeam,
-                  player: ''
-                }));
-              }}
-            >
-              <option value="">All Teams</option>
-              {filterOptions.teams.map(t => <option key={t} value={t}>{t}</option>)}
-            </select>
-            <select
-              className="gaa-filter-select has-parent-filter"
-              value={appliedFilters.player}
-              onChange={e => setAppliedFilters(prev => ({ ...prev, player: e.target.value }))}
-              disabled={filterOptions.players.length === 0}
-            >
-              <option value="">
-                {filterOptions.players.length === 0 ? 'No Players Available' : 'All Players'}
-              </option>
-              {filterOptions.players.map(p => <option key={p} value={p}>{p}</option>)}
-            </select>
-            <select
-              className="gaa-filter-select"
-              value={appliedFilters.action}
-              onChange={e => setAppliedFilters(prev => ({ ...prev, action: e.target.value }))}
-            >
-              <option value="">All Actions</option>
-              {filterOptions.actions.map(a => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </div>
-          <div className="gaa-controls-group">
-            <button 
-              className="gaa-button primary"
-              onClick={() => downloadPDFHandler(setIsDownloading)}
-            >
-              {isDownloading ? 'Downloading...' : <>
-                <FaDownload style={{ marginRight: '0.5rem' }} /> Download PDF
-              </>}
+        {datasetNames.length > 0 && <div className="gd-sheet-label">YOUR SAVED DATASETS</div>}
+        <div className="gd-dataset-list">
+          {datasetNames.map((n) => (
+            <button key={n} type="button" className={`gd-dataset ${selected === n ? 'is-on' : ''}`} onClick={() => { chooseDataset(n); setDataSheetOpen(false); }}>
+              <span><strong>{n}</strong><span className="gd-muted">{datasetMeta(n)}</span></span>
+              <i className="gd-radio" aria-hidden="true" />
             </button>
-            <div className="gaa-gear-box">
-              <button 
-                className="gaa-button icon" 
-                onClick={() => setIsGearModalOpen(true)}
-                title="Settings"
-              >
-                <FaCog />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Show helper text when filters are active */}
-        {(appliedFilters.match || appliedFilters.team) && (
-          <div className="filter-helper-text">
-            Player filter shows only players from selected {appliedFilters.team ? 'team' : 'match'}
-          </div>
-        )}
-
-        {/* Updated summary section with clearer display */}
-        <div className="gaa-summary-section">
-          <div className="gaa-tiles-container">
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Total Shots</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value">{summary.totalShots}</p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Goals</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value">{summary.totalGoals}</p>
-                <p className="gaa-tile-subtitle">{summary.totalGoalPoints}pts</p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Points</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value">{summary.totalPointScores}</p>
-                <p className="gaa-tile-subtitle">{summary.totalOnePointers + summary.totalTwoPointers} scores</p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Total Score</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value" style={{ 
-                  color: 'var(--primary)',
-                  fontWeight: 'bold' 
-                }}>
-                  {summary.totalPoints}
-                </p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Two-Pointers</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value" style={{ color: '#FFFF33' }}>
-                  {summary.totalTwoPointers}
-                </p>
-                <p className="gaa-tile-subtitle">{summary.totalTwoPointers * 2}pts</p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">One-Pointers</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value">{summary.totalOnePointers}</p>
-                <p className="gaa-tile-subtitle">{summary.totalOnePointers}pts</p>
-              </div>
-            </div>
-            <div className="gaa-tile">
-              <h5 className="gaa-tile-title">Misses</h5>
-              <div className="gaa-tile-value-container">
-                <p className="gaa-tile-value" style={{ color: 'var(--danger)' }}>
-                  {summary.totalMisses}
-                </p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div id="pdf-content">
-          <div className="gaa-main-content">
-            <PitchView
-              allShots={shotsWithRenderType}
-              xScale={xScale}
-              yScale={yScale}
-              halfLineX={halfLineX}
-              goalX={goalX}
-              goalY={goalY}
-              onShotClick={handleShotClick}
-              colors={dynamicColors}
-              legendColors={dynamicLegendColors}
-            />
-            
-            <div className="gaa-stats-container">
-              <div className="gaa-stats-scroll">
-                {Object.entries(teamAggregatedData).map(([team, stats]) => (
-                  <div className="gaa-team-card" key={team}>
-                    <h3 className="gaa-team-header">{team} Stats</h3>
-                    
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Total Shots:</span>
-                      <span className="gaa-stat-value">{stats.totalShots}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Successful Shots:</span>
-                      <span className="gaa-stat-value">{stats.successfulShots}</span>
-                    </div>
-                    
-                    {/* Separated Goals Section */}
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Goals:</span>
-                      <span className="gaa-stat-value">{stats.goals}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Expected Goals (xG):</span>
-                      <span className="gaa-stat-value">
-                        {(stats.totalXG || 0).toFixed(2)}
-                        {stats.goals > 0 && (
-                          <span style={{ 
-                            marginLeft: '0.5rem', 
-                            fontSize: '0.9em',
-                            color: stats.goals > stats.totalXG ? 'var(--success)' : 'var(--danger)'
-                          }}>
-                            ({stats.goals > stats.totalXG ? '+' : ''}{(stats.goals - stats.totalXG).toFixed(1)})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    
-                    {/* Separated Points Section */}
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Points:</span>
-                      <span className="gaa-stat-value">{stats.points}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Expected Points (xP):</span>
-                      <span className="gaa-stat-value">
-                        {(stats.totalXP || 0).toFixed(2)}
-                        {stats.points > 0 && (
-                          <span style={{ 
-                            marginLeft: '0.5rem', 
-                            fontSize: '0.9em',
-                            color: stats.points > stats.totalXP ? 'var(--success)' : 'var(--danger)'
-                          }}>
-                            ({stats.points > stats.totalXP ? '+' : ''}{(stats.points - stats.totalXP).toFixed(1)})
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Misses:</span>
-                      <span className="gaa-stat-value">{stats.misses}</span>
-                    </div>
-                    
-                    {/* Two-pointer summary */}
-                    <div className="team-two-pointer-summary">
-                      <h4>Points Breakdown</h4>
-                      <div className="two-pointer-stats">
-                        <div className="two-pointer-stat">
-                          <div className="value">{stats.totalTwoPointers}</div>
-                          <div className="label">Two-Pointers</div>
-                        </div>
-                        <div className="two-pointer-stat">
-                          <div className="value">{stats.totalOnePointers}</div>
-                          <div className="label">One-Pointers</div>
-                        </div>
-                      </div>
-                    </div>
-                    
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Offensive Marks:</span>
-                      <span className="gaa-stat-value">{formatCategory(stats.offensiveMarkAttempts, stats.offensiveMarkScored)}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Frees:</span>
-                      <span className="gaa-stat-value">{formatCategory(stats.freeAttempts, stats.freeScored)}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">45s:</span>
-                      <span className="gaa-stat-value">{formatCategory(stats.fortyFiveAttempts, stats.fortyFiveScored)}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">2‑Point Attempts:</span>
-                      <span className="gaa-stat-value">{formatCategory(stats.twoPointerAttempts, stats.twoPointerScored)}</span>
-                    </div>
-                    <div className="gaa-stat-row">
-                      <span className="gaa-stat-label">Avg Distance (m):</span>
-                      <span className="gaa-stat-value">{stats.avgDistance}</span>
-                    </div>
-                    
-                    <h4 className="gaa-scorers-title">Scorers</h4>
-                    {Object.entries(teamScorers[team]||{}).length === 0
-                      ? <p>No scorers found</p>
-                      : Object.entries(teamScorers[team])
-                          .sort((a, b) => {
-                            // Sort by total points scored (goals*3 + points), then by xP
-                            const aTotal = (a[1].goals * 3) + a[1].points;
-                            const bTotal = (b[1].goals * 3) + b[1].points;
-                            if (aTotal !== bTotal) return bTotal - aTotal;
-                            return (b[1].xP || 0) - (a[1].xP || 0);
-                          })
-                          .map(([p, v]) => (
-                            <div key={p} className="gaa-scorer-item">
-                              <div className="scorer-main-line">
-                                {p}: {v.goals}g, {v.points}p
-                                {v.twoPointers > 0 && <span className="two-pointer-badge">{v.twoPointers} x 2PT</span>}
-                              </div>
-                              <div className="scorer-stats-line">
-                                xP: {(v.xP || 0).toFixed(2)}, xG: {(v.xG || 0).toFixed(2)}
-                                <span className="scorer-performance" style={{ 
-                                  marginLeft: '0.5rem',
-                                  fontSize: '0.9em'
-                                }}>
-                                  (
-                                  {v.points > 0 && (
-                                    <span style={{ 
-                                      color: v.points > v.xP ? 'var(--success)' : 'var(--danger)'
-                                    }}>
-                                      P: {v.points > v.xP ? '+' : ''}{(v.points - v.xP).toFixed(1)}
-                                    </span>
-                                  )}
-                                  {v.points > 0 && v.goals > 0 && ', '}
-                                  {v.goals > 0 && (
-                                    <span style={{ 
-                                      color: v.goals > v.xG ? 'var(--success)' : 'var(--danger)'
-                                    }}>
-                                      G: {v.goals > v.xG ? '+' : ''}{(v.goals - v.xG).toFixed(1)}
-                                    </span>
-                                  )}
-                                  )
-                                </span>
-                              </div>
-                            </div>
-                          ))
-                    }
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-        <StatsTable
-          teamAggregatedData={teamAggregatedData}
-          teamScorers={teamScorers}
-        />
-        {/*
-        <div className="gaa-recalc-container">
-          <button 
-            className="gaa-recalc-button"
-            onClick={handleRecalculate}
-          >
-            <FaCalculator style={{ marginRight: '0.5rem' }} /> Recalculate xP/xG
-          </button>
-        </div>*/}
-
-        {/* Shot Details Modal */}
-        <Modal
-          isOpen={!!selectedShot}
-          onRequestClose={() => setSelectedShot(null)}
-          className="gaa-modal-content"
-          overlayClassName="gaa-modal-overlay"
-          contentLabel="Shot Details"
-        >
-          {renderSelectedShotDetails()}
-          <div className="gaa-modal-actions">
-            <button 
-              className="gaa-button gaa-close-btn" 
-              onClick={() => setSelectedShot(null)}
-            >
-              Close
+          ))}
+          {uploaded && (
+            <button type="button" className={`gd-dataset ${selected === UPLOAD_KEY ? 'is-on' : ''}`} onClick={() => { chooseDataset(UPLOAD_KEY); setDataSheetOpen(false); }}>
+              <span><strong>{uploaded.name}</strong><span className="gd-muted">Uploaded file</span></span>
+              <i className="gd-radio" aria-hidden="true" />
             </button>
-          </div>
-        </Modal>
+          )}
+        </div>
+        <button type="button" className="gd-upload-row" onClick={openUpload}>
+          {iconUpload}
+          <span><strong>Upload a file</strong><span className="gd-muted">JSON or CSV exported from Scorelect</span></span>
+        </button>
+        <p className="gd-muted gd-sheet-note">Your last dataset opens automatically next time.</p>
+      </Modal>
 
-        {/* Settings modal invocation */}
-        <SettingsModal
-          isOpen={isGearModalOpen}
-          onRequestClose={() => setIsGearModalOpen(false)}
-          markerColors={markerColors}
-          setMarkerColors={setMarkerColors}
-        />
-      </div>
-    </ErrorBoundary>
+      {/* Phone: filters */}
+      <Modal isOpen={filterSheetOpen} onRequestClose={() => setFilterSheetOpen(false)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Filters">
+        <div className="gd-sheet-head">
+          <h2>Filters</h2>
+          <button type="button" className="gd-link-btn" onClick={() => setFilterSheetOpen(false)}>Done</button>
+        </div>
+        <div className="gd-sheet-fields">{filterSelects}</div>
+        <div className="gd-sheet-actions">
+          <button type="button" className="gd-btn" onClick={resetFilters} disabled={!activeCount}>Reset</button>
+          <button type="button" className="gd-btn gd-btn-primary" onClick={() => setFilterSheetOpen(false)}>Show {shots.length} shots</button>
+        </div>
+      </Modal>
+
+      {/* Marker colours */}
+      <Modal isOpen={settingsOpen} onRequestClose={() => setSettingsOpen(false)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Marker colours">
+        <div className="gd-sheet-head">
+          <h2>Marker colours</h2>
+          <button type="button" className="gd-link-btn" onClick={() => setSettingsOpen(false)}>Close</button>
+        </div>
+        <div className="gd-color-list">
+          {Object.keys(DEFAULT_COLORS).map((k) => (
+            <label key={k} className="gd-color-row">
+              <span><i className="gd-dot" style={{ background: colors[k] }} />{COLOR_LABELS[k]}</span>
+              <input type="color" value={colors[k]} onChange={(e) => setColors((c) => ({ ...c, [k]: e.target.value }))} />
+            </label>
+          ))}
+        </div>
+        <div className="gd-sheet-actions">
+          <button type="button" className="gd-btn" onClick={() => setColors({ ...DEFAULT_COLORS })}>Default colours</button>
+          <button type="button" className="gd-btn gd-btn-primary" onClick={saveColors}>Save</button>
+        </div>
+      </Modal>
+
+      {/* One-page report */}
+      <Modal isOpen={reportOpen} onRequestClose={() => setReportOpen(false)} className="gd-modal gd-report-modal" overlayClassName="gd-overlay" contentLabel="Report">
+        <div className="gd-sheet-head">
+          <h2>One-page report</h2>
+          <div className="gd-report-actions">
+            <button type="button" className="gd-btn gd-btn-primary" onClick={downloadPdf} disabled={isDownloading}>
+              {iconDownload}{isDownloading ? 'Creating PDF…' : 'Download PDF'}
+            </button>
+            <button type="button" className="gd-link-btn" onClick={() => setReportOpen(false)}>Close</button>
+          </div>
+        </div>
+        <p className="gd-muted gd-report-hint">Uses the filters you have set. A4 portrait.</p>
+        <div className="gd-report-frame" style={{ width: REPORT_W * reportScale, height: REPORT_H * reportScale }}>
+          <div style={{ transform: `scale(${reportScale})`, transformOrigin: '0 0' }}>
+            <ReportPage title={datasetLabel || 'GAA Analysis'} filterText={filterText} totals={totals} teams={teams} scorers={scorers} shots={shots} colors={colors} />
+          </div>
+        </div>
+      </Modal>
+
+      {/* Full-size copy used for the PDF (kept off screen) */}
+      {reportOpen && (
+        <div className="gd-capture" aria-hidden="true">
+          <div ref={captureRef}>
+            <ReportPage title={datasetLabel || 'GAA Analysis'} filterText={filterText} totals={totals} teams={teams} scorers={scorers} shots={shots} colors={colors} />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

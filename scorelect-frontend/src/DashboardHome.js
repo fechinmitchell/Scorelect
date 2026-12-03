@@ -1,745 +1,502 @@
-import React, { useContext, useMemo, useState, useEffect, useRef } from 'react';
+// src/DashboardHome.js
+// Home: the first page after sign-in.
+// - one big "Tag a new match" button
+// - Last match: both scores, accuracy, 2-pointers, score vs expected, top scorer, mini shot map
+// - Season so far (dataset you last analysed): W/D/L, average score, accuracy, 2-pointers,
+//   score vs expected for the last 10 games, top scorers, recent games
+// The last match shows first; the season loads in the background and is kept for the session.
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { SavedGamesContext } from './components/SavedGamesContext';
 import { GameContext } from './GameContext';
 import { useAuth } from './AuthContext';
-import { doc, getDoc } from 'firebase/firestore';
-import { firestore } from './firebase';
+import { useCalibrationModel } from './components/Model2026';
+import {
+  HALF, PITCH_H, normaliseGames, statsFor, groupStats, scoreLine, madeWithPct,
+  loadOneGame, loadDatasetGames, fixtureName, toPitchCoords,
+} from './components/gaaData';
+import useIsPhone from './components/useIsPhone';
 import './DashboardHome.css';
-import InsightsIcon from '@mui/icons-material/Insights';
 
-// Import icons from react-icons
-import { 
-  FaVideo, 
-  FaMapMarkedAlt, 
-  FaDatabase, 
-  FaHistory, 
-  FaClock, 
-  FaUsers,
-  FaChartLine, 
-  FaChartPie,
-  FaSearch,
-  FaRedo,
-  FaBrain
-} from 'react-icons/fa';
-import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
-import AnalyticsIcon from '@mui/icons-material/Analytics';
+const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
+const MY_TEAM_KEY = 'home.myTeam';
+const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
+const KIND_COLORS = { point: '#3fd06a', goal: '#ffe14d', miss: '#ff5a5a', blocked: '#ff9fd0' };
+const KIND_ORDER = { miss: 0, blocked: 1, point: 2, goal: 3 };
 
-// Enhanced Feature Card with hover effects and better visual hierarchy
-const FeatureCard = ({ icon: Icon, title, blurb, cta, onClick }) => {
-  return (
-    <div className="feature-card" onClick={onClick}>
-      <div className="feature-icon">
-        <Icon size={40} />
-      </div>
-      <h3 className="feature-title">{title}</h3>
-      <p className="feature-description">{blurb}</p>
-      <button className="feature-button">
-        {cta}
-      </button>
-    </div>
-  );
+/* ============================== helpers ============================== */
+const signed = (n) => `${n >= 0 ? '+' : ''}${(Number(n) || 0).toFixed(1)}`;
+const pct = (n) => `${Math.round(Number(n) || 0)}%`;
+const gameIdOf = (g, i = 0) => g.gameId || g.gameName || `game-${i + 1}`;
+
+function dateOf(g) {
+  if (!g || !g.matchDate) return null;
+  const d = new Date(g.matchDate);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+const fmtDay = (d) => (d ? d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '—');
+const byDateDesc = (a, b) => (dateOf(b)?.getTime() || 0) - (dateOf(a)?.getTime() || 0);
+
+function firstName(user) {
+  if (!user) return '';
+  const n = user.displayName || (user.email ? user.email.split('@')[0] : '');
+  const first = String(n).split(/[\s._-]+/)[0] || '';
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
+}
+
+function readStore(storage, key) {
+  try { return JSON.parse(storage.getItem(key) || 'null'); } catch { return null; }
+}
+function writeStore(storage, key, value) {
+  try { storage.setItem(key, JSON.stringify(value)); } catch { /* full or private mode */ }
+}
+
+// Weighted accuracy over a list of per-game lines
+const accuracyOf = (lines) => {
+  const shots = lines.reduce((n, l) => n + l.shots, 0);
+  return shots ? lines.reduce((n, l) => n + l.accuracy * l.shots, 0) / shots : 0;
 };
 
-// Helper function to build video navigation state
-const buildVideoNavState = (game) => {
-  let pitchWidth, pitchHeight;
-  
-  if (game.sport === 'Soccer') {
-    pitchWidth = 105;
-    pitchHeight = 68;
-  } else {
-    pitchWidth = 145;
-    pitchHeight = 88;
-  }
-  
-  const halfLineX = pitchWidth / 2;
-  const goalY = pitchHeight / 2;
+// Everything the season card needs, small enough to keep in sessionStorage
+function seasonSummary(games, calibrationModel) {
+  const shots = normaliseGames(games, calibrationModel);
+  const byTeam = groupStats(shots, (s) => s.team);
+  const myTeam = [...byTeam.entries()].sort((a, b) => b[1].length - a[1].length)[0]?.[0] || '';
+  const myShots = byTeam.get(myTeam) || [];
+  const totals = statsFor(myShots);
 
-  // Ensure gameData exists and is an array
-  const gameData = Array.isArray(game.gameData) ? game.gameData : [];
+  const lines = games.map((g, i) => {
+    const id = gameIdOf(g, i);
+    const teams = groupStats(shots.filter((s) => s.gameId === id), (s) => s.team);
+    const mine = statsFor(teams.get(myTeam) || []);
+    const oppEntry = [...teams.entries()].filter(([t]) => t !== myTeam).sort((a, b) => b[1].length - a[1].length)[0];
+    const opp = oppEntry ? statsFor(oppEntry[1]) : null;
+    let result = null;
+    if (mine.totalShots && opp) result = mine.score > opp.score ? 'W' : mine.score < opp.score ? 'L' : 'D';
+    return {
+      gameId: id,
+      gameName: g.gameName || id,
+      matchDate: g.matchDate || null,
+      opponent: oppEntry ? oppEntry[0] : '',
+      mine: { line: scoreLine(mine), score: mine.score, xScore: mine.xScore },
+      opp: opp ? { line: scoreLine(opp), score: opp.score } : null,
+      shots: mine.totalShots,
+      accuracy: mine.accuracy,
+      result,
+    };
+  }).filter((l) => l.shots > 0).sort(byDateDesc);
+
+  const played = lines.length || 1;
+  const players = [...groupStats(myShots, (s) => s.playerName).entries()]
+    .map(([name, list]) => {
+      const st = statsFor(list);
+      return { name, line: scoreLine(st), score: st.score, accuracy: st.accuracy, diff: st.diff };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
 
   return {
-    youtubeUrl: game.youtubeUrl,
-    sport: game.sport,
-    datasetName: game.datasetName,
-    teamsData: game.teamsData,
-    tags: gameData.map((tag) => {
-      const rawX = parseFloat(tag.x) || 50;
-      const rawY = parseFloat(tag.y) || 50;
-      
-      //const normalizedX = (rawX / 100) * pitchWidth;
-      //const normalizedY = (rawY / 100) * pitchHeight;
-      
-      let normalizedX = (rawX / 100) * pitchWidth;
-      let normalizedY = (rawY / 100) * pitchHeight;
-
-      if (normalizedX > halfLineX) {
-        normalizedX = pitchWidth - normalizedX;
-        normalizedY = pitchHeight - normalizedY;
-      }
-
-      const targetGoalX = 0;
-
-      //const isLeftSide = normalizedX <= halfLineX;
-      //const targetGoalX = isLeftSide ? 0 : pitchWidth;
-      
-      const dx = normalizedX - targetGoalX;
-      const dy = normalizedY - goalY;
-      const distToGoal = Math.sqrt(dx * dx + dy * dy);
-      
-      return {
-        id: `tag-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        timestamp: tag.timestamp || 0,
-        category: tag.category || 'Unknown',
-        action: tag.action,
-        team: tag.team,
-        player: tag.playerName || tag.player,
-        outcome: tag.outcome,
-        position: tag.position || 'forward',
-        x: normalizedX,
-        y: normalizedY,
-        distMeters: distToGoal,
-        //side: isLeftSide ? 'Left' : 'Right',
-        distanceFromGoal: distToGoal,
-        pressure: tag.pressure || '0',
-        foot: tag.foot || 'Right',
-        notes: tag.notes || '',
-      };
-    }),
+    myTeam,
+    games: lines.length,
+    wins: lines.filter((l) => l.result === 'W').length,
+    draws: lines.filter((l) => l.result === 'D').length,
+    losses: lines.filter((l) => l.result === 'L').length,
+    avgGoals: Math.round(totals.goals / played),
+    avgPoints: Math.round(totals.points / played),
+    avgScore: totals.score / played,
+    accuracy: totals.accuracy,
+    last5Accuracy: accuracyOf(lines.slice(0, 5)),
+    twoMade: totals.twoMade,
+    twoAtt: totals.twoAtt,
+    diff: totals.diff,
+    trend: lines.slice(0, 10).reverse().map((l) => ({ score: l.mine.score, x: l.mine.xScore })),
+    recent: lines.slice(0, 5),
+    players,
   };
-};
+}
 
-// Enhanced Recent Game Item with better styling and animation
-const RecentGameItem = ({ game, onSelect }) => {
-  const [isOverflowing, setIsOverflowing] = useState(false);
-  const textRef = useRef(null);
-  const navigate = useNavigate();
-  const { currentUser } = useAuth();
-  const [permissions, setPermissions] = useState({});
-  const [userLevel, setUserLevel] = useState(0);
-  const { fetchFullGameData } = useContext(SavedGamesContext);
-  
-  // Check if text is overflowing on mount and window resize
-  useEffect(() => {
-    const checkOverflow = () => {
-      if (textRef.current) {
-        const isTextOverflowing = textRef.current.scrollWidth > textRef.current.clientWidth;
-        setIsOverflowing(isTextOverflowing);
-      }
-    };
-    
-    checkOverflow();
-    window.addEventListener('resize', checkOverflow);
-    
-    return () => window.removeEventListener('resize', checkOverflow);
-  }, [game.gameName]);
-  
-  // Fetch permissions from Firestore when component mounts
-  useEffect(() => {
-    const fetchPermissions = async () => {
-      try {
-        const featuresRef = doc(firestore, 'adminSettings', 'config');
-        const featuresSnap = await getDoc(featuresRef);
-        if (featuresSnap.exists()) {
-          setPermissions(featuresSnap.data().permissions || {});
-        }
-        
-        if (currentUser && currentUser.premium) {
-          setUserLevel(2);
-        } else if (currentUser) {
-          setUserLevel(1);
-        } else {
-          setUserLevel(0);
-        }
-      } catch (error) {
-        console.error("Error fetching permissions:", error);
-      }
-    };
-    
-    fetchPermissions();
-  }, [currentUser]);
-  
-  // Format the date if available
-  const formattedDate = game.matchDate 
-    ? new Date(game.matchDate).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-    : 'No date';
-  
-  // Open in dataset analysis - handles both video and pitch analysis
-  const handleDatasetAnalysis = async (e) => {
-    e.stopPropagation();
-    
-    // Check if this is a video analysis game
-    const analysisType = game.analysisType || 'pitch';
-    
-    if (analysisType === 'video') {
-      // For video analysis games, open the video tagging interface
-      Swal.fire({
-        title: 'Opening Video Analysis',
-        text: `Loading video for ${game.gameName}`,
-        icon: 'info',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-        showConfirmButton: false,
-        timer: 1500
-      });
-      
-      try {
-        // Fetch full game data if needed
-        let fullGameData;
-        if (game.gameData && Array.isArray(game.gameData) && game.gameData.length > 0) {
-          fullGameData = game;
-        } else {
-          // Fetch the full game data
-          fullGameData = await fetchFullGameData(game.gameId || game.gameName);
-        }
-        
-        // Ensure gameData is an array
-        if (!Array.isArray(fullGameData.gameData)) {
-          fullGameData.gameData = Object.values(fullGameData.gameData || {});
-        }
-        
-        // Navigate to video tagging with the game data
-        navigate('/tagging/manual', { 
-          state: buildVideoNavState(fullGameData) 
-        });
-      } catch (error) {
-        console.error('Error loading video game:', error);
-        Swal.fire({
-          title: 'Error',
-          text: 'Failed to load video data. Please try again.',
-          icon: 'error',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
-      }
-      return;
-    }
-    
-    // For pitch analysis games, open the data analysis dashboard
-    Swal.fire({
-      title: 'Loading Game Data...',
-      text: 'Please wait while we prepare your analysis.',
-      allowOutsideClick: false,
-      background: 'var(--dark-card)',
-      color: 'var(--light)',
-      didOpen: () => {
-        Swal.showLoading();
-      }
-    });
-    
-    try {
-      // Fetch full game data
-      let fullGameData;
-      if (game.gameData && game.gameData.length > 0) {
-        fullGameData = game;
-      } else {
-        fullGameData = await fetchFullGameData(game.gameId || game.gameName);
-      }
-      
-      // Ensure gameData is an array
-      if (!Array.isArray(fullGameData.gameData)) {
-        fullGameData.gameData = Object.values(fullGameData.gameData || {});
-      }
-      
-      // Check the sport type and route to the correct dashboard
-      if (game.sport === 'Soccer') {
-        const pitchWidth = 105;
-        const pitchHeight = 68;
-        const halfLineX = pitchWidth / 2;
-        const goalY = pitchHeight / 2;
-        
-        // Process the game data for soccer analysis
-        const processedGame = {
-          ...fullGameData,
-          gameId: fullGameData.gameId || fullGameData.gameName,
-          gameName: fullGameData.gameName,
-          matchDate: fullGameData.matchDate,
-          sport: fullGameData.sport || 'Soccer',
-          datasetName: fullGameData.datasetName,
-          analysisType: fullGameData.analysisType || 'pitch',
-          gameData: (fullGameData.gameData || []).map(tag => {
-            // Process each tag
-            let positionStr = '';
-            if (typeof tag.position === 'string') {
-              positionStr = tag.position;
-            } else if (tag.position && typeof tag.position === 'object') {
-              positionStr = tag.position.type || 'forward';
-            } else {
-              positionStr = 'forward';
-            }
-            
-            // Get coordinates
-            let x = tag.x || 50;
-            let y = tag.y || 50;
-            
-            // Calculate distance to goal
-            const isLeftSide = x <= halfLineX;
-            const targetGoalX = isLeftSide ? 0 : pitchWidth;
-            const dx = x - targetGoalX;
-            const dy = y - goalY;
-            const distMeters = Math.sqrt(dx * dx + dy * dy);
-            
-            return {
-              ...tag,
-              position: positionStr,
-              x: x,
-              y: y,
-              distMeters: distMeters,
-              //side: isLeftSide ? 'Left' : 'Right',
-              distanceFromGoal: distMeters,
-              pressure: tag.pressure || '0',
-              foot: tag.foot || 'Right',
-              playerName: tag.playerName || tag.player || '',
-              team: tag.team || 'Unknown',
-              action: tag.action || '',
-              minute: tag.minute || 0
-            };
-          })
-        };
-        
-        // Navigate to soccer analysis with properly formatted data
-        const dataForAnalysis = {
-          datasetName: processedGame.datasetName || 'Dataset',
-          games: [processedGame]
-        };
-        
-        Swal.close();
-        console.log('Navigating to soccer dashboard with data:', dataForAnalysis);
-        
-        navigate('/analysis/soccer-dashboard', { 
-          state: { 
-            file: dataForAnalysis, 
-            sport: 'Soccer',
-            filters: {
-              match: '',
-              team: '',
-              player: '',
-              action: ''
-            }
-          } 
-        });
-      } else {
-        // GAA pitch dimensions and goal positions
-        const pitchWidth = 145;
-        const pitchHeight = 88;
-        const halfLineX = pitchWidth / 2;
-        const goalY = pitchHeight / 2;
-        
-        const processedGame = {
-          ...fullGameData,
-          gameId: fullGameData.gameId || fullGameData.gameName,
-          gameName: fullGameData.gameName,
-          matchDate: fullGameData.matchDate,
-          sport: fullGameData.sport || 'GAA',
-          datasetName: fullGameData.datasetName,
-          analysisType: fullGameData.analysisType || 'pitch',
-          gameData: (fullGameData.gameData || []).map(tag => {
-            // Process each tag
-            let positionStr = '';
-            if (typeof tag.position === 'string') {
-              positionStr = tag.position;
-            } else if (tag.position && typeof tag.position === 'object') {
-              positionStr = tag.position.type || 'forward';
-            } else {
-              positionStr = 'forward';
-            }
-            
-            // Get coordinates
-            let x = tag.x || 50;
-            let y = tag.y || 50;
-            
-            // Calculate distance to goal
-            const isLeftSide = x <= halfLineX;
-            const targetGoalX = isLeftSide ? 0 : pitchWidth;
-            const dx = x - targetGoalX;
-            const dy = y - goalY;
-            const distMeters = Math.sqrt(dx * dx + dy * dy);
-            
-            return {
-              ...tag,
-              position: positionStr,
-              x: x,
-              y: y,
-              distMeters: distMeters,
-              //side: isLeftSide ? 'Left' : 'Right',
-              distanceFromGoal: distMeters,
-              pressure: tag.pressure || '0',
-              foot: tag.foot || 'Right',
-              playerName: tag.playerName || tag.player || '',
-              team: tag.team || 'Unknown',
-              action: tag.action || '',
-              minute: tag.minute || 0,
-              //touchedInFlight: tag.touchedInFlight || false,
-              pointValue: tag.pointValue,
-              xP: tag.xP,
-              xPoints: tag.xPoints,
-              xGoals: tag.xGoals
-            };
-          })
-        };
-        
-        // Navigate to GAA analysis with properly formatted data
-        const dataForAnalysis = {
-          datasetName: processedGame.datasetName || 'Dataset',
-          games: [processedGame]
-        };
-        
-        Swal.close();
-        console.log('Navigating to GAA dashboard with data:', dataForAnalysis);
-        
-        navigate('/analysis/gaa-dashboard', { 
-          state: { 
-            file: dataForAnalysis, 
-            sport: 'GAA',
-            filters: {
-              match: '',
-              team: '',
-              player: '',
-              action: ''
-            }
-          } 
-        });
-      }
-    } catch (error) {
-      console.error('Error loading game data:', error);
-      Swal.close();
-      Swal.fire({
-        title: 'Error',
-        text: 'Failed to load game data. Please try again.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
-    }
-  };
-  
-  // AI analysis - NOW CHECKS PERMISSIONS
-  const handleAIAnalysis = (e) => {
-    e.stopPropagation();
-    
-    const aiAnalysisPermission = permissions['aiAnalysis'] ?? 2;
-    
-    if (userLevel >= aiAnalysisPermission) {
-      Swal.fire({
-        title: 'Opening AI Analysis',
-        text: `Analyzing performance data for ${game.gameName}`,
-        icon: 'info',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-        showConfirmButton: false,
-        timer: 1500
-      });
-      
-      if (game.sport === 'Soccer') {
-        navigate('/ai-soccer-dashboard', { 
-          state: { 
-            file: { 
-              datasetName: game.datasetName,
-              games: [game] 
-            }, 
-            sport: 'Soccer'
-          } 
-        });
-      } else {
-        navigate('/ai-dashboard', { 
-          state: { 
-            file: { 
-              datasetName: game.datasetName,
-              games: [game] 
-            }, 
-            sport: game.sport || 'GAA'
-          } 
-        });
-      }
-    } else {
-      Swal.fire({
-        title: 'Premium Feature',
-        html: `
-          <div style="text-align: left; color: var(--light)">
-            <p>AI-powered match analysis is a premium feature that provides:</p>
-            <ul style="margin-left: 20px">
-              <li>Advanced performance metrics</li>
-              <li>Predictive play patterns</li>
-              <li>Player improvement recommendations</li>
-              <li>Tactical suggestions</li>
-            </ul>
-          </div>
-        `,
-        icon: 'info',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-        confirmButtonText: 'Upgrade',
-        showCancelButton: true,
-        cancelButtonText: 'Maybe Later',
-        cancelButtonColor: 'var(--gray-light)'
-      }).then((result) => {
-        if (result.isConfirmed) {
-          navigate('/upgrade');
-        }
-      });
-    }
-  };
-    
+/* ============================== small pieces ============================== */
+function ShotMap({ shots, vertical, width, height }) {
+  const depth = 46; // phone strip shows up to 46m out
+  const ordered = [...shots].filter((s) => !s._noPos).sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]);
   return (
-    <div className="recent-game-item" onClick={() => onSelect(game)}>
-      <div className="game-avatar">
-        <FaHistory />
-      </div>
-      
-      <div className="game-info">
-        <div
-          ref={textRef}
-          className="game-name"
-        >
-          {game.gameName}
-        </div>
-        
-        <div className="game-date">
-          <FaClock /> {formattedDate}
-        </div>
-      </div>
-      
-      <div className="game-actions">
-        <button
-          className="action-btn analyze"
-          onClick={handleDatasetAnalysis}
-          title={game.analysisType === 'video' ? 'Open Video Analysis' : 'Open in Data Analysis'}
-        >
-          <InsightsIcon style={{ fontSize: 16 }} />
-        </button>
-        
-        <button
-          className="action-btn ai"
-          onClick={handleAIAnalysis}
-          title="AI Analysis"
-        >
-          <AutoAwesomeIcon style={{ fontSize: 14 }} />
-          {(permissions['aiAnalysis'] ?? 2) > 0 && <div className="premium-dot"></div>}
-        </button>
-      </div>
-    </div>
+    <svg
+      className="hm-pitch"
+      viewBox={vertical ? `0 0 ${PITCH_H} ${depth}` : `0 0 ${HALF} ${PITCH_H}`}
+      width={width}
+      height={height}
+      preserveAspectRatio="xMidYMid meet"
+      role="img"
+      aria-label="Shot map"
+    >
+      <g transform={vertical ? `matrix(0 1 -1 0 ${PITCH_H} 0)` : undefined}>
+        <rect width={HALF} height={PITCH_H} fill="#16572a" />
+        <g fill="none" stroke="#ffffff" strokeOpacity="0.8" strokeWidth="0.35">
+          <rect x="0.2" y="0.2" width={HALF - 0.4} height={PITCH_H - 0.4} />
+          <path d="M13 0V88M20 0V88M45 0V88M65 0V88M20 31A13 13 0 0 1 20 57M20 9.36A40 40 0 0 1 20 78.64" />
+          <rect x="0.2" y="34.5" width="12.8" height="19" />
+        </g>
+        <path d="M0.5 40.75V47.25" stroke="#ffffff" strokeWidth="1" />
+        {ordered.map((s) => (
+          <circle key={s._id} cx={s.fx} cy={s.fy} r="1.5" fill={KIND_COLORS[s.kind]} stroke={s.ev.isPlaced ? '#ffffff' : 'none'} strokeWidth="0.4" />
+        ))}
+      </g>
+    </svg>
   );
-};
+}
 
-// Enhanced Recent List with animations and better empty state
-const RecentList = ({ games, empty, onSelect, title }) => (
-  <div className="recent-list-section">
-    <div className="recent-list-header">
-      <FaHistory /> {title}
-      <div className="recent-list-divider"></div>
-    </div>
-    
-    <div className="recent-list">
-      {games.length === 0 ? (
-        <div className="empty-state">
-          {empty}
-        </div>
-      ) : (
-        games.map((g) => (
-          <RecentGameItem 
-            key={g.gameId || g.gameName} 
-            game={g} 
-            onSelect={onSelect} 
-          />
-        ))
-      )}
-    </div>
-  </div>
-);
-
-const DashboardHome = ({ selectedSport, onNavigate }) => {
-  const { datasets } = useContext(SavedGamesContext);
-  const { setLoadedCoords } = useContext(GameContext);
-  const navigate = useNavigate();
-
-  // Helper to send the user straight to the correct tool
-  const loadGame = (game) => {
-    if (!game || !game.gameData) {
-      Swal.fire({
-        title: 'Error',
-        text: 'Game data is empty or corrupted.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
-      return;
-    }
-    
-    const type = game.analysisType || 'pitch';
-    
-    if (type === 'video' || type === 'combined') {
-      navigate('/tagging/manual', { state: buildVideoNavState(game) });
-    } else {
-      const normalizedCoords = Array.isArray(game.gameData)
-        ? game.gameData
-        : Object.values(game.gameData || {});
-      
-      setLoadedCoords(normalizedCoords);
-      
-      if (game.sport === 'Soccer') {
-        navigate('/soccer-pitch', { state: { gameLoaded: true } });
-      } else {
-        navigate('/pitch', { state: { gameLoaded: true } });
-      }
-    }
-  };
-  
-  /** pull five most-recent of each type for this sport */
-  const { recentPitch, recentVideo } = useMemo(() => {
-    const all = Object.values(datasets)
-      .flatMap((d) => d.games)
-      .filter((g) => g.sport === selectedSport);
-
-    const byDate = (a, b) =>
-      new Date(b.matchDate || 0) - new Date(a.matchDate || 0);
-
-    return {
-      recentPitch: all.filter((g) => (g.analysisType || 'pitch') === 'pitch').sort(byDate).slice(0, 5),
-      recentVideo: all.filter((g) => g.analysisType === 'video').sort(byDate).slice(0, 5),
-    };
-  }, [datasets, selectedSport]);
-
-  const handlePitchClick = () => {
-    if (selectedSport === 'Soccer') {
-      navigate('/soccer-pitch');
-    } else {
-      navigate('/pitch');
-    }
-  };
-
-  const handleVideoClick = () => {
-    switch (selectedSport) {
-      case 'Soccer':
-        navigate('/analysis-soccer', { state: { defaultTab: 'video' } });
-        break;
-      case 'GAA':
-        navigate('/analysis-gaa', { state: { defaultTab: 'video' } });
-        break;
-      case 'Basketball':
-        navigate('/analysis-basketball', { state: { defaultTab: 'video' } });
-        break;
-      case 'American Football':
-        navigate('/analysis-american-football', { state: { defaultTab: 'video' } });
-        break;
-      default:
-        navigate('/analysis-gaa', { state: { defaultTab: 'video' } });
-        break;
-    }
-  };
-
+function TrendChart({ points }) {
+  if (points.length < 2) return <p className="hm-muted hm-small">Score per game shows once you have two games.</p>;
+  const all = points.flatMap((p) => [p.score, p.x]);
+  const lo = Math.min(...all) - 2;
+  const hi = Math.max(...all) + 2;
+  const xy = (v, i) => `${((i * 300) / (points.length - 1)).toFixed(1)},${(88 - ((v - lo) / (hi - lo || 1)) * 84).toFixed(1)}`;
   return (
-    <div className="dashboard-container">
-      <div className="dashboard-header">
-        <h3>{selectedSport} Dashboard</h3>
-        <p className="dashboard-subtitle">
-          Track, analyze, and visualize performance metrics for your {selectedSport} matches.
-        </p>
+    <svg className="hm-trend" viewBox="0 0 300 92" preserveAspectRatio="none" role="img" aria-label="Score per game against expected score">
+      <polyline points={points.map((p, i) => xy(p.x, i)).join(' ')} fill="none" stroke="#8a8a98" strokeWidth="1.6" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+      <polyline points={points.map((p, i) => xy(p.score, i)).join(' ')} fill="none" stroke="#a78bfa" strokeWidth="2.4" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+const DiffPill = ({ value }) => <span className={`hm-pill ${value >= 0 ? 'is-up' : 'is-down'}`}>{signed(value)}</span>;
+const Skeleton = ({ h = 60 }) => <div className="hm-skeleton" style={{ height: h }} />;
+
+/* ============================== page ============================== */
+const DashboardHome = ({ selectedSport }) => {
+  const { datasets = {}, fetchFullGameData, loading } = useContext(SavedGamesContext);
+  const { setLoadedCoords } = useContext(GameContext);
+  const { currentUser } = useAuth();
+  const { calibrationModel } = useCalibrationModel();
+  const navigate = useNavigate();
+  const isPhone = useIsPhone();
+  const isGAA = String(selectedSport || 'GAA').toUpperCase() === 'GAA';
+
+  /* ----- datasets with GAA pitch games ----- */
+  const gaaDatasets = useMemo(() => Object.entries(datasets || {})
+    .map(([name, info]) => ({
+      name,
+      info,
+      games: (info?.games || []).filter((g) => g.sport === 'GAA' && (g.analysisType || 'pitch') !== 'video'),
+    }))
+    .filter((d) => d.games.length)
+    .sort((a, b) => b.games.length - a.games.length), [datasets]);
+
+  const [seasonName, setSeasonName] = useState(() => {
+    try { return localStorage.getItem(LAST_DATASET_KEY) || ''; } catch { return ''; }
+  });
+  const season = gaaDatasets.find((d) => d.name === seasonName) || gaaDatasets[0] || null;
+  const latestGame = useMemo(() => (season ? [...season.games].sort(byDateDesc)[0] : null), [season]);
+
+  /* ----- last match (one game, shows first) ----- */
+  const [lastGame, setLastGame] = useState({ status: 'idle', game: null });
+  useEffect(() => {
+    if (!isGAA || !season || !latestGame) return undefined;
+    let cancelled = false;
+    setLastGame({ status: 'loading', game: null });
+    loadOneGame(latestGame, season.info, fetchFullGameData)
+      .then((full) => { if (!cancelled) setLastGame({ status: 'ready', game: { ...latestGame, ...full } }); })
+      .catch((e) => { console.warn('[Home] last match', e); if (!cancelled) setLastGame({ status: 'error', game: null }); });
+    return () => { cancelled = true; };
+  }, [isGAA, season, latestGame, fetchFullGameData]);
+
+  /* ----- season (whole dataset, in the background, kept for the session) ----- */
+  const seasonKey = season ? `home.season.${season.name}.${season.games.length}` : '';
+  const [seasonGames, setSeasonGames] = useState(null);
+  const [cachedSummary, setCachedSummary] = useState(null);
+  const [seasonStatus, setSeasonStatus] = useState('idle');
+  useEffect(() => {
+    if (!isGAA || !season) return undefined;
+    const cached = readStore(sessionStorage, seasonKey);
+    setSeasonGames(null);
+    setCachedSummary(cached);
+    if (cached) { setSeasonStatus('ready'); return undefined; }
+    let cancelled = false;
+    setSeasonStatus('loading');
+    loadDatasetGames({ ...season.info, games: season.games }, fetchFullGameData, () => cancelled)
+      .then(({ games }) => {
+        if (cancelled) return;
+        if (!games.length) { setSeasonStatus('error'); return; }
+        setSeasonGames(games);
+        setSeasonStatus('ready');
+      })
+      .catch((e) => { console.warn('[Home] season', e); if (!cancelled) setSeasonStatus('error'); });
+    return () => { cancelled = true; };
+  }, [isGAA, season, seasonKey, fetchFullGameData]);
+
+  const summary = useMemo(
+    () => (seasonGames ? seasonSummary(seasonGames, calibrationModel) : cachedSummary),
+    [seasonGames, calibrationModel, cachedSummary]
+  );
+
+  // Keep it for the session (only once the scoring model has loaded)
+  useEffect(() => {
+    if (!seasonGames || !summary || !calibrationModel) return;
+    writeStore(sessionStorage, seasonKey, summary);
+    if (summary.myTeam) writeStore(localStorage, MY_TEAM_KEY, summary.myTeam);
+  }, [seasonGames, summary, calibrationModel, seasonKey]);
+
+  const myTeam = summary?.myTeam || readStore(localStorage, MY_TEAM_KEY) || '';
+
+  /* ----- last match numbers ----- */
+  const last = useMemo(() => {
+    if (lastGame.status !== 'ready' || !lastGame.game) return null;
+    const shots = normaliseGames([lastGame.game], calibrationModel);
+    const teams = [...groupStats(shots, (s) => s.team).entries()]
+      .map(([name, list]) => ({ name, list, stats: statsFor(list) }))
+      .sort((a, b) => (b.name === myTeam) - (a.name === myTeam) || b.list.length - a.list.length)
+      .slice(0, 2);
+    if (!teams.length) return null;
+    const mine = teams[0];
+    const top = [...groupStats(mine.list, (s) => s.playerName).entries()]
+      .map(([name, list]) => ({ name, stats: statsFor(list) }))
+      .sort((a, b) => b.stats.score - a.stats.score)[0];
+    return { teams, mine, top, shots: mine.list };
+  }, [lastGame, calibrationModel, myTeam]);
+
+  /* ----- actions ----- */
+  const analyse = (game) => {
+    if (!season) { navigate('/analysis/gaa-dashboard'); return; }
+    try { localStorage.setItem(LAST_DATASET_KEY, season.name); } catch { /* ignore */ }
+    navigate('/analysis/gaa-dashboard', {
+      state: { dataset: season.name, ...(game ? { filters: { game: game.gameId || gameIdOf(game) } } : {}) },
+    });
+  };
+
+  const openOnPitch = async (game) => {
+    try {
+      Swal.fire({ title: 'Loading game…', allowOutsideClick: false, ...SWAL, didOpen: () => Swal.showLoading() });
+      const full = lastGame.game && gameIdOf(lastGame.game) === gameIdOf(game)
+        ? lastGame.game
+        : await loadOneGame(game, season?.info, fetchFullGameData);
+      Swal.close();
+      setLoadedCoords(toPitchCoords(full.gameData));
+      navigate('/pitch', { state: { gameLoaded: true } });
+    } catch (e) {
+      console.error(e);
+      Swal.fire({ title: 'Error', text: 'Failed to load this game. Please try again.', icon: 'error', ...SWAL });
+    }
+  };
+
+  const tagNew = () => navigate(isGAA ? '/pitch' : '/soccer-pitch');
+  const today = new Date().toLocaleDateString(undefined, isPhone
+    ? { weekday: 'short', day: 'numeric', month: 'short' }
+    : { weekday: 'long', day: 'numeric', month: 'long' });
+  const name = firstName(currentUser);
+  const pageClass = `hm-page ${isPhone ? 'is-phone' : ''}`;
+
+  const header = (
+    <header className="hm-header">
+      <div className="hm-hello">
+        <span className="hm-muted">{today} · {selectedSport}</span>
+        <h1>Welcome back{name ? <>, <span className="hm-name">{name}</span></> : ''}</h1>
       </div>
+      {!isPhone && (
+        <>
+          <div className="hm-spacer" />
+          {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse a dataset</button>}
+          <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>
+        </>
+      )}
+    </header>
+  );
 
-      <div className="feature-grid">
-        <FeatureCard
-          icon={FaMapMarkedAlt}
-          title="Pitch Analysis"
-          blurb="Tag events directly on a virtual pitch. Analyze player movements and team formations in real-time."
-          cta="Open Pitch Tool"
-          onClick={handlePitchClick}
-        />
-
-        <FeatureCard
-          icon={FaVideo}
-          title="Video Analysis"
-          blurb="Upload or load match footage for detailed video analysis. Tag plays, track player movements, and identify key moments."
-          cta="Open Video Tool"
-          onClick={handleVideoClick}
-        />
-
-        <FeatureCard
-          icon={FaDatabase}
-          title="Data Hub"
-          blurb="Access, share and explore performance datasets. Generate insights, export reports, and collaborate with your team."
-          cta="Open Data Hub"
-          onClick={() => navigate('/sports-datahub')}
-        />
+  const phoneActions = isPhone && (
+    <>
+      <button type="button" className="hm-btn hm-btn-hero hm-btn-block" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>
+      <div className="hm-two">
+        {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse</button>}
+        <button type="button" className="hm-btn" onClick={() => navigate('/saved-games')}>Saved games</button>
       </div>
+    </>
+  );
 
-      <div className="dashboard-content">
-        <div className="dashboard-row">
-          <div className="dashboard-column">
-            <RecentList
-              title="Recent Pitch Sessions"
-              games={recentPitch}
-              empty="No recent pitch analysis sessions found. Start a new session to see it here."
-              onSelect={loadGame}
-            />
-          </div>
+  /* ----- first-time / other sports ----- */
+  if (!isGAA || (!loading && !gaaDatasets.length)) {
+    return (
+      <div className={pageClass}>
+        {header}
+        {phoneActions}
+        <section className="hm-card hm-start">
+          <h2>Get started</h2>
+          <ol>
+            <li><strong>Tag a match.</strong> Tap where each shot was taken and pick the result.</li>
+            <li><strong>Save it</strong> to a dataset, for example your club and season.</li>
+            <li><strong>Analyse.</strong> Scores, accuracy, 2-pointers and shot maps for every player.</li>
+          </ol>
+          {!isPhone && <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag your first match</button>}
+        </section>
+      </div>
+    );
+  }
 
-          <div className="dashboard-column">
-            <RecentList
-              title="Recent Video Sessions"
-              games={recentVideo}
-              empty="No recent video analysis sessions found. Upload a video to get started."
-              onSelect={loadGame}
-            />
-          </div>
-
-          <div className="dashboard-column">
-            <div className="recent-list-section">
-              <div className="recent-list-header">
-                <FaDatabase /> Data Hub Stats
-                <div className="recent-list-divider"></div>
+  /* ----- cards ----- */
+  const lastDate = dateOf(latestGame);
+  const lastCard = (
+    <section className="hm-card hm-last" aria-label="Last match">
+      <span className="hm-kicker">LAST MATCH{lastDate ? ` · ${fmtDay(lastDate).toUpperCase()}` : ''}</span>
+      {lastGame.status === 'loading' || loading ? (
+        <><Skeleton h={70} /><Skeleton h={isPhone ? 150 : 90} /></>
+      ) : !last ? (
+        <p className="hm-muted">Couldn't load your last match.</p>
+      ) : (
+        <div className="hm-last-body">
+          <div className="hm-last-main">
+            <div className="hm-scoreboard">
+              {last.teams.map((t, i) => (
+                <React.Fragment key={t.name}>
+                  <strong className={i ? 'is-opp' : ''}>{t.name}</strong>
+                  <span className={`hm-score ${i ? 'is-opp' : ''}`}>{scoreLine(t.stats)} <small>({t.stats.score})</small></span>
+                </React.Fragment>
+              ))}
+            </div>
+            {isPhone && <ShotMap shots={last.shots} vertical width="100%" />}
+            <div className="hm-mini-grid">
+              <div className="hm-mini">
+                <span>Accuracy</span><strong>{pct(last.mine.stats.accuracy)}</strong>
+                <small className={summary ? (last.mine.stats.accuracy >= summary.accuracy ? 'is-up' : 'is-down') : ''}>{summary ? `season ${pct(summary.accuracy)}` : last.mine.name}</small>
               </div>
-              
-              <div className="recent-list">
-                <div className="stats-container">
-                  <div className="stat-item">
-                    <div className="stat-label">Total Datasets:</div>
-                    <div className="stat-value">{Object.keys(datasets).length}</div>
-                  </div>
-                  
-                  <div className="stat-item">
-                    <div className="stat-label">{selectedSport} Games:</div>
-                    <div className="stat-value">
-                      {Object.values(datasets)
-                        .flatMap((d) => d.games)
-                        .filter((g) => g.sport === selectedSport).length}
-                    </div>
-                  </div>
-                  
-                  <div className="stat-divider"></div>
-                  
-                  <div className="stat-section">Data Analysis</div>
-                  
-                  <div className="stat-item">
-                    <div className="stat-label">Pitch Analyses:</div>
-                    <div className="stat-value">{recentPitch.length}</div>
-                  </div>
-                  
-                  <div className="stat-item">
-                    <div className="stat-label">Video Analyses:</div>
-                    <div className="stat-value">{recentVideo.length}</div>
-                  </div>
-                  
-                  <div className="stat-divider"></div>
-                  
-                  <div className="stat-section">System Status</div>
-                  
-                  <div className="stat-item">
-                    <div className="stat-label">Storage Used:</div>
-                    <div className="stat-value">{Math.floor(Math.random() * 50) + 20}%</div>
-                  </div>
-                  
-                  <div className="stat-item">
-                    <div className="stat-label">Last Backup:</div>
-                    <div className="stat-value">{new Date().toLocaleDateString()}</div>
-                  </div>
-                </div>
+              <div className="hm-mini">
+                <span>2-pointers</span><strong className="is-accent">{last.mine.stats.twoMade}</strong>
+                <small>{madeWithPct(last.mine.stats.twoMade, last.mine.stats.twoAtt)}</small>
+              </div>
+              <div className="hm-mini">
+                <span>vs expected</span><strong>{signed(last.mine.stats.diff)}</strong>
+                <small className={last.mine.stats.diff >= 0 ? 'is-up' : 'is-down'}>xScore {last.mine.stats.xScore.toFixed(1)}</small>
               </div>
             </div>
+            {last.top && !isPhone && (
+              <span className="hm-top">Top scorer: <strong>{last.top.name}</strong> {scoreLine(last.top.stats)}{last.top.stats.twoMade ? ` (${last.top.stats.twoMade} two-pointer${last.top.stats.twoMade === 1 ? '' : 's'})` : ''}</span>
+            )}
+            <div className="hm-actions">
+              <button type="button" className="hm-btn hm-btn-primary" onClick={() => analyse(latestGame)}>{isPhone ? 'Analyse this match' : 'Analyse match'}</button>
+              {!isPhone && <button type="button" className="hm-btn hm-btn-outline" onClick={() => openOnPitch(latestGame)}>Open on pitch</button>}
+            </div>
           </div>
+          {!isPhone && <ShotMap shots={last.shots} width={210} height={255} />}
         </div>
+      )}
+    </section>
+  );
+
+  const seasonTiles = summary && [
+    { l: 'Games', v: summary.games, sub: `${summary.wins} W · ${summary.draws} D · ${summary.losses} L` },
+    { l: 'Avg score', v: `${summary.avgGoals}-${String(summary.avgPoints).padStart(2, '0')}`, sub: `${summary.avgScore.toFixed(1)} per game` },
+    {
+      l: 'Accuracy',
+      v: pct(summary.accuracy),
+      // Only compare with the last 5 once there are more than 5 games
+      sub: summary.games > 5
+        ? `${summary.last5Accuracy >= summary.accuracy ? '+' : ''}${Math.round(summary.last5Accuracy - summary.accuracy)}% last 5 games`
+        : `over ${summary.games} game${summary.games === 1 ? '' : 's'}`,
+      tone: summary.games > 5 ? (summary.last5Accuracy >= summary.accuracy ? 'is-up' : 'is-down') : '',
+    },
+    { l: '2-pointers', v: summary.twoMade, sub: madeWithPct(summary.twoMade, summary.twoAtt), accent: true },
+  ];
+
+  const seasonCard = (
+    <section className="hm-card hm-season" aria-label="Season so far">
+      <div className="hm-card-top">
+        <span className="hm-kicker">SEASON SO FAR{summary?.myTeam ? ` · ${summary.myTeam.toUpperCase()}` : ''}</span>
+        <label className="hm-ds-pick">
+          <span className="hm-visually-hidden">Dataset</span>
+          <select value={season?.name || ''} onChange={(e) => setSeasonName(e.target.value)}>
+            {gaaDatasets.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
+          </select>
+        </label>
       </div>
+      {seasonStatus === 'error' ? (
+        <p className="hm-muted">Couldn't load this dataset. Try another one, or open it in Analysis.</p>
+      ) : !summary ? (
+        <><div className="hm-tiles">{[0, 1, 2, 3].map((i) => <Skeleton key={i} h={72} />)}</div><Skeleton h={80} /><span className="hm-muted hm-small">Loading {season?.games.length} games…</span></>
+      ) : (
+        <>
+          <div className="hm-tiles">
+            {seasonTiles.map((t) => (
+              <div key={t.l} className="hm-mini">
+                <span>{t.l}</span><strong className={t.accent ? 'is-accent' : ''}>{t.v}</strong><small className={t.tone || ''}>{t.sub}</small>
+              </div>
+            ))}
+          </div>
+          <div className="hm-trend-wrap">
+            <span className="hm-muted hm-small">Score per game, last {summary.trend.length} · <span className="hm-key-score">● score</span> <span className="hm-key-x">- - expected</span></span>
+            <TrendChart points={summary.trend} />
+          </div>
+        </>
+      )}
+    </section>
+  );
+
+  const recentCard = (
+    <section className={isPhone ? 'hm-recent-phone' : 'hm-card hm-list-card'} aria-label="Recent games">
+      <div className="hm-card-top">
+        <h3>Recent games</h3>
+        <button type="button" className="hm-link" onClick={() => navigate('/saved-games')}>{isPhone ? 'Saved games →' : 'All saved games →'}</button>
+      </div>
+      {!summary ? (
+        [0, 1, 2].map((i) => <Skeleton key={i} h={isPhone ? 60 : 40} />)
+      ) : summary.recent.map((r) => {
+        const tone = r.result === 'W' ? 'is-win' : r.result === 'L' ? 'is-loss' : 'is-draw';
+        const resultText = r.opp ? `${r.result} ${r.mine.line} / ${r.opp.line}` : r.mine.line;
+        const game = season.games.find((g, i) => gameIdOf(g, i) === r.gameId) || { gameId: r.gameId, gameName: r.gameName };
+        return isPhone ? (
+          <div key={r.gameId} className={`hm-game-card ${tone}`}>
+            <span className="hm-game-text"><strong>{fixtureName(r.gameName)}</strong><span className="hm-muted">{fmtDay(dateOf(r))} · {resultText}</span></span>
+            <button type="button" className="hm-btn hm-btn-soft hm-btn-sm" onClick={() => analyse(game)}>Analyse</button>
+          </div>
+        ) : (
+          <div key={r.gameId} className="hm-row hm-recent-row">
+            <span className="hm-muted">{fmtDay(dateOf(r))}</span>
+            <strong>{fixtureName(r.gameName)}</strong>
+            <span className={`hm-result ${tone}`}>{resultText}</span>
+            <span className="hm-row-actions">
+              <button type="button" className="hm-btn hm-btn-outline hm-btn-sm" onClick={() => openOnPitch(game)}>Open</button>
+              <button type="button" className="hm-btn hm-btn-soft hm-btn-sm" onClick={() => analyse(game)}>Analyse</button>
+            </span>
+          </div>
+        );
+      })}
+    </section>
+  );
+
+  const scorersCard = (
+    <section className="hm-card hm-list-card" aria-label="Top scorers">
+      <div className="hm-card-top">
+        <h3>{isPhone ? 'Top scorers' : 'Top scorers this season'}</h3>
+        <button type="button" className="hm-link" onClick={() => navigate('/player-data-gaa')}>{isPhone ? 'All →' : 'Player data →'}</button>
+      </div>
+      {!summary ? (
+        [0, 1, 2].map((i) => <Skeleton key={i} h={40} />)
+      ) : summary.players.slice(0, isPhone ? 3 : 5).map((p, i) => (
+        <div key={p.name} className="hm-row hm-scorer-row">
+          <span className="hm-rank">{i + 1}</span>
+          <strong>{p.name}</strong>
+          <span className="hm-strong">{p.line}</span>
+          {!isPhone && <span className="hm-muted">{pct(p.accuracy)}</span>}
+          <DiffPill value={p.diff} />
+        </div>
+      ))}
+    </section>
+  );
+
+  return (
+    <div className={pageClass}>
+      {header}
+      {phoneActions}
+      {isPhone ? (
+        <>
+          {lastCard}
+          {seasonCard}
+          {scorersCard}
+          {recentCard}
+        </>
+      ) : (
+        <>
+          <div className="hm-grid">{lastCard}{seasonCard}</div>
+          <div className="hm-grid">{recentCard}{scorersCard}</div>
+        </>
+      )}
     </div>
   );
 };

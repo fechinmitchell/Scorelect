@@ -15,7 +15,6 @@ import {
   FaQuestionCircle,
   FaDatabase,
   FaChartBar,
-  FaChalkboardTeacher,
   FaSignOutAlt,
   FaSignInAlt,
   FaUserCircle,
@@ -237,7 +236,6 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     { key: 'saved', label: 'Saved Games', icon: <FaSave />, onClick: () => go('/saved-games'), path: '/saved-games' },
     { key: 'howto', label: 'How To', icon: <FaQuestionCircle />, onClick: () => go('/howto'), path: '/howto' },
     { key: 'sep-analytics', separator: 'Analytics' },
-    { key: 'training', label: 'Training', icon: <FaChalkboardTeacher />, onClick: () => go('/training'), path: '/training' },
     selectedSport === 'GAA'
       ? { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' }
       : { key: 'scouting', label: 'Scouting', icon: <FaChartLine />, onClick: handleScoutingClick },

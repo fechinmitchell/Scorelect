@@ -1,17 +1,35 @@
-import React, { useEffect, useState, useContext } from 'react';
+// src/SavedGames.js
+// Saved games, laptop and phone.
+// - datasets on the left (chips on the phone), games grouped by month with search and sort
+// - Open = load onto the pitch, Analyse = open in GAA Analysis (whole dataset or one game)
+// - shared datasets can only be analysed or downloaded
+// - deleting a whole dataset needs the dataset name typed in
+import React, { useEffect, useMemo, useState, useContext } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAuth } from 'firebase/auth';
 import Swal from 'sweetalert2';
-import './SavedGames.css';
+import Modal from 'react-modal';
+import PropTypes from 'prop-types';
 import { GameContext } from './GameContext';
 import { SavedGamesContext } from './components/SavedGamesContext';
 import { SportsDataHubContext } from './components/SportsDataHubContext';
-import PropTypes from 'prop-types';
+import { useCalibrationModel } from './components/Model2026';
+import { normaliseGames, statsFor, groupStats, scoreLine, madeOf, fixtureName, toPitchCoords } from './components/gaaData';
+import useIsPhone from './components/useIsPhone';
 import PublishDataset from './PublishDataset';
 import UpdateDataset from './UpdateDataset';
-import { getFirestore, collection, getDocs } from 'firebase/firestore';
-import { FaVideo, FaMap, FaSync, FaExchangeAlt } from 'react-icons/fa';
+import './SavedGames.css';
 
+const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001';
+const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
+const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
+const SORTS = [
+  { key: 'newest', label: 'Newest first' },
+  { key: 'oldest', label: 'Oldest first' },
+  { key: 'name', label: 'Name (A–Z)' },
+];
+
+/* ============================== helpers ============================== */
 async function parseJSONNoNaN(response) {
   const rawText = await response.text();
   const safeText = rawText
@@ -21,115 +39,200 @@ async function parseJSONNoNaN(response) {
   return JSON.parse(safeText);
 }
 
-const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
-  // Using the context with lazy loading - datasets only contain metadata
-  const { datasets, loading, fetchError, fetchSavedGames, fetchFullGameData, clearGameCache } = useContext(SavedGamesContext);
-  const { fetchPublishedDatasets } = useContext(SportsDataHubContext);
-  const auth = getAuth();
-  const { setLoadedCoords } = useContext(GameContext);
-  const navigate = useNavigate();
+const toast = (title, icon = 'success') =>
+  Swal.fire({ toast: true, position: 'top', timer: 2600, showConfirmButton: false, icon, title, ...SWAL });
 
-  const [selectedDataset, setSelectedDataset] = useState(null);
+const gameIdOf = (g) => g.gameId || g.gameName;
+const analysisTypeOf = (g) => g.analysisType || (g.youtubeUrl ? 'video' : 'pitch');
+
+function dateOf(g) {
+  if (!g.matchDate) return null;
+  const d = new Date(g.matchDate);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+const fmtDay = (d) => (d ? d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '—');
+const fmtFull = (d) => (d ? d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : 'No date');
+const monthOf = (d) => (d ? d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }).toUpperCase() : 'NO DATE');
+
+function isSharedDataset(name, info, uid) {
+  if (/^shared\b/i.test(name)) return true;
+  if (info && (info.isShared || info.shared)) return true;
+  const owner = info && (info.ownerId || info.ownerUid || info.sharedBy);
+  return !!(owner && uid && owner !== uid);
+}
+
+function dateRange(games) {
+  const ds = games.map(dateOf).filter(Boolean).sort((a, b) => a - b);
+  if (!ds.length) return '';
+  const f = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+  const y = ds[ds.length - 1].getFullYear();
+  return ds.length === 1 ? fmtFull(ds[0]) : `${f(ds[0])} – ${f(ds[ds.length - 1])} ${y}`;
+}
+
+/* ============================== icons ============================== */
+const IconSearch = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+);
+const IconRefresh = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>
+);
+const IconChart = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
+);
+
+/* ============================== page ============================== */
+const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
+  const {
+    datasets = {}, loading, fetchError, fetchSavedGames, fetchFullGameData, clearGameCache,
+  } = useContext(SavedGamesContext);
+  const { fetchPublishedDatasets } = useContext(SportsDataHubContext) || {};
+  const { setLoadedCoords } = useContext(GameContext);
+  const { calibrationModel } = useCalibrationModel();
+  const navigate = useNavigate();
+  const isPhone = useIsPhone();
+  const auth = getAuth();
+  const uid = auth.currentUser?.uid;
+  const isGAA = String(selectedSport || '').toUpperCase() === 'GAA';
+
+  const [selectedName, setSelectedName] = useState(() => {
+    try { return localStorage.getItem(LAST_DATASET_KEY) || ''; } catch { return ''; }
+  });
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState('newest');
+  const [loadingGame, setLoadingGame] = useState(null);
+
+  const [gameMenu, setGameMenu] = useState(null); // game the options sheet is open for
+  const [showMove, setShowMove] = useState(false);
+
+  const [datasetMenuOpen, setDatasetMenuOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteText, setDeleteText] = useState('');
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
-  const [analysisFilter, setAnalysisFilter] = useState('all');
-  const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
-  const [selectedGameToMove, setSelectedGameToMove] = useState(null);
-  const [sourceDataset, setSourceDataset] = useState(null);
-  const [loadingGame, setLoadingGame] = useState(null); // Track which game is currently loading
+  const [refreshing, setRefreshing] = useState(false);
+
+  /* ----- datasets for this sport ----- */
+  const sportDatasets = useMemo(() => {
+    const list = [];
+    Object.entries(datasets || {}).forEach(([name, info]) => {
+      const games = (info?.games || []).filter((g) => g.sport === selectedSport);
+      if (!games.length) return;
+      const latest = games.map(dateOf).filter(Boolean).sort((a, b) => b - a)[0] || null;
+      list.push({
+        name,
+        games,
+        isPublished: !!info.isPublished,
+        shared: isSharedDataset(name, info, uid),
+        latest,
+        shots: games.reduce((n, g) => n + (Number(g.gameDataCount) || 0), 0),
+      });
+    });
+    // Your own datasets first (latest activity first), then shared ones
+    return list.sort((a, b) => (a.shared - b.shared) || ((b.latest || 0) - (a.latest || 0)) || a.name.localeCompare(b.name));
+  }, [datasets, selectedSport, uid]);
+
+  const current = sportDatasets.find((d) => d.name === selectedName) || sportDatasets[0] || null;
+  const ownDatasets = sportDatasets.filter((d) => !d.shared);
+  const totalGames = sportDatasets.reduce((n, d) => n + d.games.length, 0);
 
   useEffect(() => {
-  const total = Object.values(datasets).reduce((n, d) => n + (d.games?.length || 0), 0);
-  console.log('games returned:', total);
-}, [datasets]);
+    if (current && current.name !== selectedName) setSelectedName(current.name);
+  }, [current, selectedName]);
 
-  const handlePublishSuccess = () => {
-    Swal.fire('Published!', 'Dataset has been published successfully.', 'success');
-    setIsPublishModalOpen(false);
-    fetchSavedGames();
-    fetchPublishedDatasets();
+  /* ----- games of the selected dataset: search, sort, group by month ----- */
+  const groups = useMemo(() => {
+    if (!current) return [];
+    const q = search.trim().toLowerCase();
+    const rows = current.games
+      .map((g) => ({ g, d: dateOf(g), fixture: fixtureName(g.gameName) }))
+      .filter(({ g, d, fixture }) => !q
+        || String(g.gameName || '').toLowerCase().includes(q)
+        || fixture.toLowerCase().includes(q)
+        || fmtFull(d).toLowerCase().includes(q));
+    rows.sort((a, b) => {
+      if (sort === 'name') return a.fixture.localeCompare(b.fixture);
+      const av = a.d ? a.d.getTime() : 0;
+      const bv = b.d ? b.d.getTime() : 0;
+      return sort === 'oldest' ? av - bv : bv - av;
+    });
+    if (sort === 'name') return [{ month: '', rows }];
+    const out = [];
+    rows.forEach((r) => {
+      const m = monthOf(r.d);
+      if (!out.length || out[out.length - 1].month !== m) out.push({ month: m, rows: [] });
+      out[out.length - 1].rows.push(r);
+    });
+    return out;
+  }, [current, search, sort]);
+
+  /* ----- score summary in the game sheet ----- */
+  const [sheetGame, setSheetGame] = useState({ status: 'idle', game: null });
+  useEffect(() => {
+    if (!gameMenu || !isGAA || analysisTypeOf(gameMenu) === 'video') {
+      setSheetGame({ status: 'idle', game: null });
+      return undefined;
+    }
+    let cancelled = false;
+    setSheetGame({ status: 'loading', game: null });
+    Promise.resolve(fetchFullGameData(gameIdOf(gameMenu)))
+      .then((full) => { if (!cancelled) setSheetGame({ status: 'ready', game: { ...gameMenu, ...full } }); })
+      .catch(() => { if (!cancelled) setSheetGame({ status: 'error', game: null }); });
+    return () => { cancelled = true; };
+  }, [gameMenu, isGAA, fetchFullGameData]);
+
+  const gameSummary = useMemo(() => {
+    if (sheetGame.status !== 'ready') return { status: sheetGame.status, teams: [] };
+    const shots = normaliseGames([sheetGame.game], calibrationModel);
+    const teams = [...groupStats(shots, (s) => s.team).entries()]
+      .map(([name, list]) => ({ name, stats: statsFor(list) }))
+      .sort((x, y) => y.stats.totalShots - x.stats.totalShots)
+      .slice(0, 2);
+    return { status: 'ready', teams };
+  }, [sheetGame, calibrationModel]);
+
+  /* ============================== actions ============================== */
+  const analyse = (datasetName, game) => {
+    try { localStorage.setItem(LAST_DATASET_KEY, datasetName); } catch { /* ignore */ }
+    navigate('/analysis/gaa-dashboard', {
+      state: { dataset: datasetName, ...(game ? { filters: { game: gameIdOf(game) } } : {}) },
+    });
   };
 
-  // Helper function to determine analysis type from metadata
-  const getAnalysisType = (game) => {
-    if (game.analysisType) {
-      return game.analysisType;
-    }
-    if (game.youtubeUrl) {
-      return 'video';
-    }
-    return 'pitch';
-  };
-
-  /**
-   * Handle loading a game - fetches full data on demand
-   * This is the key change: we only fetch full gameData when the user clicks Load
-   */
   const handleLoadGame = async (game) => {
-    const gameId = game.gameId || game.gameName;
+    const gameId = gameIdOf(game);
     setLoadingGame(gameId);
-    
+    setGameMenu(null);
     try {
-      Swal.fire({
-        title: 'Loading Game...',
-        text: 'Please wait while we load your game data.',
-        allowOutsideClick: false,
-        background: 'var(--dark-card)',
-        color: 'var(--light)',
-        didOpen: () => {
-          Swal.showLoading();
-        },
-      });
-
-      // Fetch the full game data on demand (this is the lazy load)
+      Swal.fire({ title: 'Loading game…', allowOutsideClick: false, ...SWAL, didOpen: () => Swal.showLoading() });
       const fullGameData = await fetchFullGameData(gameId);
       Swal.close();
 
-      // Normalize the game data array
-      let normalizedData = Array.isArray(fullGameData.gameData)
+      const normalizedData = Array.isArray(fullGameData.gameData)
         ? fullGameData.gameData
         : Object.values(fullGameData.gameData || {});
 
       if (normalizedData.length === 0 && !fullGameData.youtubeUrl) {
-        Swal.fire({
-          title: 'Error',
-          text: 'Game data is empty or corrupted.',
-          icon: 'error',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
+        Swal.fire({ title: 'Nothing to load', text: 'This game has no tagged shots.', icon: 'error', ...SWAL });
         return;
       }
 
-      const analysisType = getAnalysisType(fullGameData);
+      const analysisType = analysisTypeOf(fullGameData);
 
       if (analysisType === 'video') {
-        console.log('Loading video analysis game:', fullGameData.gameName);
-
-        // Process tags for ManualTagging with proper position handling
-        const processedTags = normalizedData.map((tag) => {
-          let x = 50, y = 50;
-          
+        // Video games still open in the video tool
+        const tags = normalizedData.map((tag) => {
+          let x = 50;
+          let y = 50;
           if (tag.position && typeof tag.position === 'object' && tag.position.x !== undefined && tag.position.y !== undefined) {
-            x = tag.position.x;
-            y = tag.position.y;
+            x = tag.position.x; y = tag.position.y;
           } else if (tag.x !== undefined && tag.y !== undefined) {
-            x = tag.x;
-            y = tag.y;
+            x = tag.x; y = tag.y;
           }
-
-          let positionType = 'forward';
-          if (typeof tag.position === 'string') {
-            positionType = tag.position;
-          } else if (tag.position && tag.position.type) {
-            positionType = tag.position.type;
-          }
-
           return {
             ...tag,
             position: { x, y },
-            x: x,
-            y: y,
+            x,
+            y,
             playerName: tag.playerName || tag.player || '',
             playerNumber: tag.playerNumber || '',
             timestamp: tag.timestamp || 0,
@@ -143,75 +246,20 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
             minute: tag.minute || '',
           };
         });
-
         navigate('/tagging/manual', {
           state: {
             youtubeUrl: fullGameData.youtubeUrl,
-            tags: processedTags,
+            tags,
             teamsData: fullGameData.teamsData,
             datasetName: fullGameData.datasetName || fullGameData.gameName,
             sport: fullGameData.sport,
           },
         });
-
-        Swal.fire({
-          title: 'Success',
-          text: `Video analysis "${fullGameData.gameName}" loaded successfully!`,
-          icon: 'success',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
       } else if (fullGameData.sport === 'GAA') {
-        console.log('Loading GAA pitch game:', fullGameData.gameName);
-
-        const processedData = normalizedData.map((item) => {
-          let positionType = 'forward';
-          if (typeof item.position === 'string') {
-            positionType = item.position;
-          } else if (item.position && item.position.type) {
-            positionType = item.position.type;
-          }
-
-          let x = 50, y = 50;
-          if (item.x !== undefined && item.y !== undefined) {
-            x = item.x;
-            y = item.y;
-          } else if (item.position && typeof item.position === 'object') {
-            x = item.position.x || 50;
-            y = item.position.y || 50;
-          }
-
-          return {
-            action: item.action || 'point',
-            team: item.team || 'Unknown',
-            playerName: item.playerName || item.player || '',
-            player: item.player || item.playerNumber || '',
-            position: positionType,
-            pressure: item.pressure || '0',
-            foot: item.foot || 'Right',
-            minute: item.minute || '',
-            x: x,
-            y: y,
-            type: item.type || item.action || 'point',
-            from: item.from || null,
-            to: item.to || null,
-          };
-        });
-
+        const processedData = toPitchCoords(normalizedData);
         setLoadedCoords(processedData);
         navigate('/pitch');
-
-        Swal.fire({
-          title: 'Success',
-          text: `GAA game "${fullGameData.gameName}" loaded successfully!`,
-          icon: 'success',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
       } else {
-        // Handle other sports
-        console.log('Loading game for other sport:', fullGameData.sport, fullGameData.gameName);
-
         const processedData = normalizedData.map((item) => ({
           ...item,
           playerName: item.playerName || item.player || '',
@@ -223,219 +271,86 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
           foot: item.foot || 'Right',
           outcome: item.outcome || '',
         }));
-
         onLoadGame(fullGameData.sport, processedData);
-
-        Swal.fire({
-          title: 'Success',
-          text: `Game "${fullGameData.gameName}" loaded successfully!`,
-          icon: 'success',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
       }
+      toast(`Loaded ${fixtureName(fullGameData.gameName) || 'game'}`);
     } catch (error) {
       console.error('Error loading game data:', error);
       Swal.close();
-      Swal.fire({
-        title: 'Error',
-        text: error.message || 'Failed to load game data.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.fire({ title: 'Error', text: error.message || 'Failed to load game data.', icon: 'error', ...SWAL });
     } finally {
       setLoadingGame(null);
     }
   };
 
-  const handleDeleteGame = async (gameId, gameName) => {
+  const authedFetch = async (path, method, body) => {
     const user = auth.currentUser;
-    if (!user) {
-      Swal.fire({
-        title: 'Error',
-        text: 'User not authenticated.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
-      return;
-    }
-
-    const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:5001';
-
-    Swal.fire({
-      title: 'Are you sure?',
-      text: `Do you want to delete the game "${gameName}"? This action cannot be undone.`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonText: 'Yes, delete it!',
-      cancelButtonText: 'Cancel',
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    }).then(async (result) => {
-      if (result.isConfirmed) {
-        try {
-          const token = await user.getIdToken();
-          const response = await fetch(`${apiUrl}/delete-game`, {
-            method: 'DELETE',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`,
-            },
-            body: JSON.stringify({ uid: user.uid, gameId }),
-          });
-
-          const responseText = await response.text();
-          let resultData;
-          try {
-            resultData = JSON.parse(responseText);
-          } catch (error) {
-            throw new Error(responseText || 'Unknown error occurred.');
-          }
-
-          if (response.ok) {
-            // Clear the game from cache
-            clearGameCache(gameId);
-            
-            Swal.fire({
-              title: 'Deleted!',
-              text: `Game "${gameName}" has been deleted.`,
-              icon: 'success',
-              background: 'var(--dark-card)',
-              confirmButtonColor: 'var(--primary)',
-            });
-            fetchSavedGames();
-          } else {
-            throw new Error(resultData.error || 'Failed to delete the game.');
-          }
-        } catch (error) {
-          console.error('Error deleting game:', error);
-          Swal.fire({
-            title: 'Error',
-            text: error.message || 'Failed to delete the game.',
-            icon: 'error',
-            background: 'var(--dark-card)',
-            confirmButtonColor: 'var(--primary)',
-          });
-        }
-      }
+    if (!user) throw new Error('Please sign in again.');
+    const token = await user.getIdToken();
+    return fetch(`${API_URL}${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ uid: user.uid, ...body }),
     });
   };
 
-  const handleMoveGame = (game, currentDatasetName) => {
-    setSelectedGameToMove(game);
-    setSourceDataset(currentDatasetName);
-    setIsMoveModalOpen(true);
-  };
-
-  const closeMoveModal = () => {
-    setIsMoveModalOpen(false);
-    setSelectedGameToMove(null);
-    setSourceDataset(null);
-  };
-
-  const moveGameToDataset = async (targetDatasetName) => {
-    const user = auth.currentUser;
-    if (!user) {
-      Swal.fire({
-        title: 'Error',
-        text: 'User not authenticated.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
-      return;
-    }
-
-    const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:5001';
-
+  const handleDeleteGame = async (game) => {
+    const gameId = gameIdOf(game);
+    const res = await Swal.fire({
+      title: 'Delete this game?',
+      text: `"${fixtureName(game.gameName)}" (${fmtFull(dateOf(game))}) will be deleted for good.`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonText: 'Delete game',
+      cancelButtonText: 'Cancel',
+      ...SWAL,
+      confirmButtonColor: '#ff5a5a',
+    });
+    if (!res.isConfirmed) return;
     try {
-      const token = await user.getIdToken();
-      const response = await fetch(`${apiUrl}/move-game`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          uid: user.uid,
-          gameId: selectedGameToMove.gameId || selectedGameToMove.gameName,
-          sourceDataset: sourceDataset,
-          targetDataset: targetDatasetName,
-        }),
-      });
+      const response = await authedFetch('/delete-game', 'DELETE', { gameId });
+      const text = await response.text();
+      let data = {};
+      try { data = JSON.parse(text); } catch { throw new Error(text || 'Unknown error occurred.'); }
+      if (!response.ok) throw new Error(data.error || 'Failed to delete the game.');
+      clearGameCache(gameId);
+      setGameMenu(null);
+      toast('Game deleted');
+      fetchSavedGames();
+    } catch (error) {
+      console.error('Error deleting game:', error);
+      Swal.fire({ title: 'Error', text: error.message || 'Failed to delete the game.', icon: 'error', ...SWAL });
+    }
+  };
 
-      const resultData = await parseJSONNoNaN(response);
-      if (response.ok) {
-        // Clear cache for this game as it moved
-        clearGameCache(selectedGameToMove.gameId || selectedGameToMove.gameName);
-        
-        Swal.fire({
-          title: 'Moved!',
-          text: `Game "${selectedGameToMove.gameName}" has been moved to dataset "${targetDatasetName}".`,
-          icon: 'success',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
-        fetchSavedGames();
-        closeMoveModal();
-      } else {
-        throw new Error(resultData.error || 'Failed to move the game.');
-      }
+  const moveGameToDataset = async (game, targetDatasetName) => {
+    try {
+      const response = await authedFetch('/move-game', 'POST', {
+        gameId: gameIdOf(game),
+        sourceDataset: current.name,
+        targetDataset: targetDatasetName,
+      });
+      const data = await parseJSONNoNaN(response);
+      if (!response.ok) throw new Error(data.error || 'Failed to move the game.');
+      clearGameCache(gameIdOf(game));
+      setGameMenu(null);
+      setShowMove(false);
+      toast(`Moved to ${targetDatasetName}`);
+      fetchSavedGames();
     } catch (error) {
       console.error('Error moving game:', error);
-      Swal.fire({
-        title: 'Error',
-        text: error.message || 'Failed to move the game.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.fire({ title: 'Error', text: error.message || 'Failed to move the game.', icon: 'error', ...SWAL });
     }
   };
 
   const handleDownloadDataset = async (datasetName) => {
     try {
-      const user = auth.currentUser;
-      if (!user) {
-        Swal.fire({
-          title: 'Error',
-          text: 'User not authenticated.',
-          icon: 'error',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
-        return;
-      }
-
-      Swal.fire({
-        title: 'Downloading...',
-        text: 'Preparing your dataset for download.',
-        allowOutsideClick: false,
-        background: 'var(--dark-card)',
-        color: 'var(--light)',
-        didOpen: () => {
-          Swal.showLoading();
-        },
-      });
-
-      const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:5001';
-      const token = await user.getIdToken();
-      const response = await fetch(`${apiUrl}/download-dataset`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({ uid: user.uid, datasetName }),
-      });
-
+      Swal.fire({ title: 'Preparing download…', allowOutsideClick: false, ...SWAL, didOpen: () => Swal.showLoading() });
+      const response = await authedFetch('/download-dataset', 'POST', { datasetName });
       if (!response.ok) {
         const errorData = await parseJSONNoNaN(response);
         throw new Error(errorData.error || 'Failed to download dataset.');
       }
-
       const blob = await response.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -445,418 +360,437 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
-
-      Swal.fire({
-        title: 'Downloaded!',
-        text: `Dataset "${datasetName}" has been downloaded.`,
-        icon: 'success',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.close();
+      toast('Download started');
     } catch (error) {
       console.error('Error downloading dataset:', error);
-      Swal.fire({
-        title: 'Error',
-        text: error.message || 'Failed to download dataset.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.fire({ title: 'Error', text: error.message || 'Failed to download dataset.', icon: 'error', ...SWAL });
     }
   };
 
-  const handleDeleteDataset = async (datasetName) => {
-    const user = auth.currentUser;
-    if (!user) {
-      Swal.fire({
-        title: 'Error',
-        text: 'User not authenticated.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
-      return;
+  const handleDeleteDataset = async () => {
+    if (!current || deleteText.trim() !== current.name) return;
+    try {
+      const response = await authedFetch('/delete-dataset', 'POST', { datasetName: current.name });
+      const data = await parseJSONNoNaN(response);
+      if (!response.ok) throw new Error(data.error || 'Failed to delete the dataset.');
+      clearGameCache();
+      setDeleteOpen(false);
+      setDatasetMenuOpen(false);
+      setDeleteText('');
+      toast(`${current.name} deleted`);
+      fetchSavedGames();
+      if (fetchPublishedDatasets) fetchPublishedDatasets();
+    } catch (error) {
+      console.error('Error deleting dataset:', error);
+      Swal.fire({ title: 'Error', text: error.message || 'Failed to delete the dataset.', icon: 'error', ...SWAL });
     }
-
-    const apiUrl = process.env.REACT_APP_API_URL || 'http://localhost:5001';
-
-    Swal.fire({
-      title: 'Are you sure?',
-      text: `Do you want to delete the entire dataset "${datasetName}" and all its games? This action cannot be undone.`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonText: 'Yes, delete it!',
-      cancelButtonText: 'Cancel',
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    }).then(async (result) => {
-      if (result.isConfirmed) {
-        try {
-          const token = await user.getIdToken();
-          const response = await fetch(`${apiUrl}/delete-dataset`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${token}`,
-            },
-            body: JSON.stringify({ uid: user.uid, datasetName }),
-          });
-
-          const resultData = await parseJSONNoNaN(response);
-          if (response.ok) {
-            // Clear all cache when dataset is deleted
-            clearGameCache();
-            
-            Swal.fire({
-              title: 'Deleted!',
-              text: `Dataset "${datasetName}" and all its games have been deleted.`,
-              icon: 'success',
-              background: 'var(--dark-card)',
-              confirmButtonColor: 'var(--primary)',
-            });
-            fetchSavedGames();
-            fetchPublishedDatasets();
-          } else {
-            throw new Error(resultData.error || 'Failed to delete the dataset.');
-          }
-        } catch (error) {
-          console.error('Error deleting dataset:', error);
-          Swal.fire({
-            title: 'Error',
-            text: error.message || 'Failed to delete the dataset.',
-            icon: 'error',
-            background: 'var(--dark-card)',
-            confirmButtonColor: 'var(--primary)',
-          });
-        }
-      }
-    });
-  };
-
-  const handlePublishDataset = (datasetName) => {
-    setSelectedDataset(datasetName);
-    setIsPublishModalOpen(true);
-  };
-
-  const closePublishModal = () => {
-    setIsPublishModalOpen(false);
-    setSelectedDataset(null);
-  };
-
-  const handlePublishSuccessInternal = () => {
-    handlePublishSuccess();
-  };
-
-  const handleUpdateDataset = (datasetName) => {
-    setSelectedDataset(datasetName);
-    setIsUpdateModalOpen(true);
-  };
-
-  const closeUpdateModal = () => {
-    setIsUpdateModalOpen(false);
-    setSelectedDataset(null);
   };
 
   const handleRefresh = async () => {
+    setRefreshing(true);
     try {
-      const user = auth.currentUser;
-      if (!user) {
-        Swal.fire({
-          title: 'Error',
-          text: 'User not authenticated.',
-          icon: 'error',
-          background: 'var(--dark-card)',
-          confirmButtonColor: 'var(--primary)',
-        });
-        return;
-      }
-      
-      // Clear cache on refresh
       clearGameCache();
-      
-      fetchSavedGames();
-      fetchPublishedDatasets();
-
-      Swal.fire({
-        title: 'Refreshed!',
-        text: 'Saved games and datasets updated.',
-        icon: 'success',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      await Promise.resolve(fetchSavedGames());
+      if (fetchPublishedDatasets) await Promise.resolve(fetchPublishedDatasets());
+      toast('Saved games updated');
     } catch (error) {
       console.error('Error refreshing:', error);
-      Swal.fire({
-        title: 'Error',
-        text: 'Failed to refresh data.',
-        icon: 'error',
-        background: 'var(--dark-card)',
-        confirmButtonColor: 'var(--primary)',
-      });
+      Swal.fire({ title: 'Error', text: 'Failed to refresh data.', icon: 'error', ...SWAL });
+    } finally {
+      setRefreshing(false);
     }
   };
 
-  const handleUpdateSuccess = () => {
-    Swal.fire({
-      title: 'Updated!',
-      text: `Dataset "${selectedDataset}" updated successfully.`,
-      icon: 'success',
-      background: 'var(--dark-card)',
-      confirmButtonColor: 'var(--primary)',
-    });
-    closeUpdateModal();
+  const onPublished = () => {
+    setIsPublishModalOpen(false);
+    toast('Dataset published');
     fetchSavedGames();
-    fetchPublishedDatasets();
+    if (fetchPublishedDatasets) fetchPublishedDatasets();
+  };
+  const onUpdated = () => {
+    setIsUpdateModalOpen(false);
+    toast('Published dataset updated');
+    fetchSavedGames();
+    if (fetchPublishedDatasets) fetchPublishedDatasets();
   };
 
-  // Show loading state
+  const openGameMenu = (game) => { setShowMove(false); setGameMenu(game); };
+  const openDatasetMenu = () => { setDeleteOpen(false); setDeleteText(''); setDatasetMenuOpen(true); };
+
+  /* ============================== states ============================== */
+  const pageClass = `sg-page ${isPhone ? 'is-phone' : ''}`;
+  const title = <h1 className="sg-title">Saved Games</h1>;
+
   if (loading) {
     return (
-      <div className="saved-games-container">
-        <div className="header-container">
-          <h2>Saved Games for {selectedSport}</h2>
-        </div>
-        <p>Loading saved games...</p>
+      <div className={pageClass}>
+        <header className="sg-header">{title}</header>
+        <section className="sg-card sg-empty" aria-busy="true"><div className="sg-spinner" /><p>Loading your saved games…</p></section>
       </div>
     );
   }
-
-  // Show error state
   if (fetchError) {
     return (
-      <div className="saved-games-container">
-        <div className="header-container">
-          <h2>Saved Games for {selectedSport}</h2>
-        </div>
-        <p className="error">{fetchError}</p>
-        <button 
-          className="refresh-button" 
-          onClick={handleRefresh}
-          style={{ margin: '20px auto', display: 'block' }}
-        >
-          <FaSync /> Try Again
-        </button>
+      <div className={pageClass}>
+        <header className="sg-header">{title}</header>
+        <section className="sg-card sg-empty" role="alert">
+          <h2>Couldn't load your saved games</h2>
+          <p>{fetchError}</p>
+          <button type="button" className="sg-btn sg-btn-primary" onClick={handleRefresh}>Try again</button>
+        </section>
+      </div>
+    );
+  }
+  if (userType === '') {
+    return (
+      <div className={pageClass}>
+        <header className="sg-header">{title}</header>
+        <section className="sg-card sg-empty"><h2>Saved games are a paid feature</h2><p>Upgrade to save matches and come back to them later.</p>
+          <button type="button" className="sg-btn sg-btn-primary" onClick={() => navigate('/upgrade')}>See plans</button></section>
+      </div>
+    );
+  }
+  if (!sportDatasets.length) {
+    return (
+      <div className={pageClass}>
+        <header className="sg-header">{title}</header>
+        <section className="sg-card sg-empty">
+          <h2>No saved {selectedSport} games yet</h2>
+          <p>Tag a match on the pitch and save it. It will show up here.</p>
+          <button type="button" className="sg-btn sg-btn-primary" onClick={() => navigate('/pitch')}>Tag a match</button>
+        </section>
       </div>
     );
   }
 
-  // Filter datasets by selected sport
-  const filteredDatasets = Object.entries(datasets).reduce((acc, [datasetName, datasetInfo]) => {
-    const { games, isPublished } = datasetInfo;
-    const sportFilteredGames = games.filter((g) => g.sport === selectedSport);
+  /* ============================== pieces ============================== */
+  const shotsText = (g) => (g.gameDataCount ? `${g.gameDataCount} shots` : 'shots not counted');
+  const datasetMeta = (d) => [
+    `${d.games.length} game${d.games.length === 1 ? '' : 's'}`,
+    dateRange(d.games),
+    d.shots ? `${d.shots.toLocaleString()} shots tagged` : '',
+    d.shared ? 'Shared with you' : (d.isPublished ? 'Published' : ''),
+  ].filter(Boolean).join(' · ');
 
-    if (sportFilteredGames.length > 0) {
-      acc[datasetName] = {
-        games: sportFilteredGames,
-        isPublished
-      };
-    }
-    return acc;
-  }, {});
+  const searchBox = (
+    <label className="sg-search">
+      <IconSearch />
+      <span className="sg-visually-hidden">Search games</span>
+      <input
+        type="search"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder={isPhone ? 'Search games' : 'Search games, teams or dates'}
+      />
+    </label>
+  );
 
-  const datasetKeys = Object.keys(filteredDatasets);
+  const noMatches = groups.every((g) => !g.rows.length);
 
-  const getAvailableTargetDatasets = () => {
-    return datasetKeys.filter(datasetName => datasetName !== sourceDataset);
-  };
+  const laptop = (
+    <>
+      <header className="sg-header">
+        {title}
+        <span className="sg-muted">{selectedSport} · {sportDatasets.length} dataset{sportDatasets.length === 1 ? '' : 's'} · {totalGames} games</span>
+        <div className="sg-spacer" />
+        {searchBox}
+        <button type="button" className="sg-icon-btn" onClick={handleRefresh} disabled={refreshing} aria-label="Refresh"><IconRefresh /></button>
+      </header>
+
+      <div className="sg-layout">
+        <nav className="sg-datasets" aria-label="Datasets">
+          <span className="sg-kicker">DATASETS</span>
+          {sportDatasets.map((d) => (
+            <button
+              key={d.name}
+              type="button"
+              className={`sg-dataset ${current?.name === d.name ? 'is-on' : ''}`}
+              onClick={() => { setSelectedName(d.name); setSearch(''); }}
+            >
+              <span className="sg-dataset-top">
+                <strong>{d.name}</strong>
+                {d.shared && <span className="sg-badge">Shared</span>}
+              </span>
+              <span className="sg-muted">{d.games.length} game{d.games.length === 1 ? '' : 's'}{d.latest ? ` · last ${fmtFull(d.latest)}` : ''}</span>
+            </button>
+          ))}
+          <p className="sg-note">Games are added to a dataset when you save a match on the pitch.</p>
+        </nav>
+
+        {current && (
+          <section className="sg-card sg-panel" aria-label={current.name}>
+            <div className="sg-panel-head">
+              <div className="sg-panel-title">
+                <h2>{current.name}</h2>
+                <span className="sg-muted">{datasetMeta(current)}</span>
+              </div>
+              <div className="sg-spacer" />
+              {isGAA && <button type="button" className="sg-btn sg-btn-primary" onClick={() => analyse(current.name)}><IconChart />Analyse dataset</button>}
+              <button type="button" className="sg-btn" onClick={() => handleDownloadDataset(current.name)}>Download</button>
+              {!current.shared && (current.isPublished
+                ? <button type="button" className="sg-btn" onClick={() => setIsUpdateModalOpen(true)}>Update published</button>
+                : <button type="button" className="sg-btn" onClick={() => setIsPublishModalOpen(true)}>Publish</button>)}
+              {!current.shared && <button type="button" className="sg-icon-btn" onClick={openDatasetMenu} aria-label="More dataset options">⋯</button>}
+            </div>
+
+            <div className="sg-toolbar">
+              <label className="sg-sort">Sort
+                <select value={sort} onChange={(e) => setSort(e.target.value)}>
+                  {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+                </select>
+              </label>
+              <span className="sg-spacer" />
+              <span className="sg-muted">Open = load onto the pitch{isGAA ? ' · Analyse = open in GAA Analysis' : ''}</span>
+            </div>
+
+            <div className="sg-table" role="table" aria-label="Games">
+              <div className="sg-row sg-row-head" role="row">
+                <span role="columnheader">Date</span><span role="columnheader">Match</span><span role="columnheader">Shots</span><span role="columnheader" />
+              </div>
+              {noMatches && <p className="sg-empty-row">No games match “{search}”.</p>}
+              {groups.map((grp) => (
+                <React.Fragment key={grp.month || 'all'}>
+                  {grp.month && grp.rows.length > 0 && <div className="sg-month">{grp.month}</div>}
+                  {grp.rows.map(({ g, d, fixture }) => {
+                    const id = gameIdOf(g);
+                    const busy = loadingGame === id;
+                    return (
+                      <div key={id} className="sg-row" role="row">
+                        <span className="sg-date">{fmtDay(d)}</span>
+                        <span className="sg-match">
+                          <strong>{fixture}{analysisTypeOf(g) === 'video' && <span className="sg-type">Video</span>}</strong>
+                          {fixture !== g.gameName && <span className="sg-raw">{g.gameName}</span>}
+                        </span>
+                        <span>{g.gameDataCount || '—'}</span>
+                        <span className="sg-actions">
+                          <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? 'Loading…' : 'Open'}</button>
+                          {isGAA && analysisTypeOf(g) !== 'video' && (
+                            <button type="button" className="sg-btn sg-btn-sm sg-btn-soft" onClick={() => analyse(current.name, g)}>Analyse</button>
+                          )}
+                          <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </>
+  );
+
+  const phone = (
+    <>
+      <header className="sg-header">
+        {title}
+        <div className="sg-spacer" />
+        <button type="button" className="sg-icon-btn" onClick={handleRefresh} disabled={refreshing} aria-label="Refresh"><IconRefresh /></button>
+      </header>
+
+      <div className="sg-chips" role="tablist" aria-label="Datasets">
+        {sportDatasets.map((d) => (
+          <button
+            key={d.name}
+            type="button"
+            role="tab"
+            aria-selected={current?.name === d.name}
+            className={`sg-chip ${current?.name === d.name ? 'is-on' : ''}`}
+            onClick={() => { setSelectedName(d.name); setSearch(''); }}
+          >
+            {d.name} <span>{d.games.length}</span>
+          </button>
+        ))}
+      </div>
+
+      {current && (
+        <section className="sg-card sg-ds-card">
+          <div className="sg-ds-top">
+            <div className="sg-panel-title">
+              <strong>{current.name}</strong>
+              <span className="sg-muted">{datasetMeta(current)}</span>
+            </div>
+            <button type="button" className="sg-icon-btn" onClick={openDatasetMenu} aria-label="Dataset options">⋯</button>
+          </div>
+          {isGAA && <button type="button" className="sg-btn sg-btn-primary sg-btn-block" onClick={() => analyse(current.name)}><IconChart />Analyse this dataset</button>}
+        </section>
+      )}
+
+      <div className="sg-phone-tools">
+        {searchBox}
+        <select className="sg-phone-sort" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort games">
+          {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+        </select>
+      </div>
+
+      {noMatches && <p className="sg-empty-row">No games match “{search}”.</p>}
+      {groups.map((grp) => (
+        <React.Fragment key={grp.month || 'all'}>
+          {grp.month && grp.rows.length > 0 && <div className="sg-month">{grp.month}</div>}
+          {grp.rows.map(({ g, d, fixture }) => {
+            const id = gameIdOf(g);
+            const busy = loadingGame === id;
+            return (
+              <div key={id} className={`sg-game-card ${analysisTypeOf(g) === 'video' ? 'is-video' : ''}`}>
+                <div className="sg-game-text">
+                  <strong>{fixture}</strong>
+                  <span className="sg-muted">{fmtDay(d)} · {shotsText(g)}</span>
+                </div>
+                <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? '…' : 'Open'}</button>
+                <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>
+              </div>
+            );
+          })}
+        </React.Fragment>
+      ))}
+    </>
+  );
+
+  const sheetClass = isPhone ? 'sg-modal is-sheet' : 'sg-modal';
+  const overlayClass = isPhone ? 'sg-overlay is-sheet' : 'sg-overlay';
+  const moveTargets = ownDatasets.filter((d) => d.name !== current?.name);
 
   return (
-    <div className="saved-games-container">
-      <div className="header-container">
-        <h2>Saved Games for {selectedSport}</h2>
-      </div>
+    <div className={pageClass}>
+      {isPhone ? phone : laptop}
 
-      <div className="filter-area">
-        <div className="filter-buttons">
-          <button 
-            className={analysisFilter === 'all' ? 'active' : ''} 
-            onClick={() => setAnalysisFilter('all')}
-          >
-            All
-          </button>
-          <button 
-            className={analysisFilter === 'video' ? 'active' : ''} 
-            onClick={() => setAnalysisFilter('video')}
-          >
-            Video Analysis
-          </button>
-          <button 
-            className={analysisFilter === 'pitch' ? 'active' : ''} 
-            onClick={() => setAnalysisFilter('pitch')}
-          >
-            Pitch Analysis
-          </button>
-        </div>
-        <button 
-          className="refresh-button" 
-          onClick={handleRefresh} 
-          title="Refresh Data"
-        >
-          <FaSync />
-        </button>
-      </div>
-
-      <div className="legend">
-        <span><FaVideo className="analysis-icon video" /> Video Analysis</span>
-        <span><FaMap className="analysis-icon pitch" /> Pitch Analysis</span>
-      </div>
-
-      {/* Move Game Modal */}
-      {isMoveModalOpen && selectedGameToMove && (
-        <div className="modal-overlay" onClick={closeMoveModal}>
-          <div className="move-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Move Game to Different Dataset</h3>
-              <button className="modal-close" onClick={closeMoveModal}>×</button>
-            </div>
-            <div className="modal-content">
-              <p>Move <strong>"{selectedGameToMove.gameName}"</strong> from <strong>"{sourceDataset}"</strong> to:</p>
-              <div className="dataset-selection">
-                {getAvailableTargetDatasets().length === 0 ? (
-                  <p className="no-datasets">No other datasets available. Create a new dataset first.</p>
-                ) : (
-                  getAvailableTargetDatasets().map(datasetName => (
-                    <button
-                      key={datasetName}
-                      className="dataset-option"
-                      onClick={() => moveGameToDataset(datasetName)}
-                    >
-                      {datasetName}
-                    </button>
-                  ))
-                )}
+      {/* Game options */}
+      <Modal isOpen={!!gameMenu} onRequestClose={() => setGameMenu(null)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Game options">
+        {gameMenu && (
+          <>
+            <div className="sg-sheet-head">
+              <div>
+                <h2>{fixtureName(gameMenu.gameName)}</h2>
+                <span className="sg-muted">{fmtFull(dateOf(gameMenu))} · {shotsText(gameMenu)} · {current?.name}</span>
               </div>
+              <button type="button" className="sg-link-btn" onClick={() => setGameMenu(null)}>Close</button>
             </div>
-          </div>
-        </div>
-      )}
 
-      {isPublishModalOpen && selectedDataset && (
+            {gameSummary.status === 'loading' && <div className="sg-summary is-loading"><span /><span /><span /><span /></div>}
+            {gameSummary.status === 'ready' && gameSummary.teams.length > 0 && (
+              <div className="sg-summary">
+                {gameSummary.teams.map((t) => (
+                  <div key={t.name}><strong>{scoreLine(t.stats)}</strong><span>{t.name}</span></div>
+                ))}
+                <div><strong>{Math.round(gameSummary.teams[0].stats.accuracy)}%</strong><span>Accuracy</span></div>
+                <div><strong>{madeOf(gameSummary.teams[0].stats.twoMade, gameSummary.teams[0].stats.twoAtt)}</strong><span>2-pointers</span></div>
+              </div>
+            )}
+
+            <div className="sg-options">
+              <button type="button" className="sg-option" onClick={() => handleLoadGame(gameMenu)}>
+                <i className="is-purple">▶</i><span><strong>Open on the pitch</strong><small>Keep tagging or edit shots</small></span>
+              </button>
+              {isGAA && analysisTypeOf(gameMenu) !== 'video' && (
+                <button type="button" className="sg-option" onClick={() => analyse(current.name, gameMenu)}>
+                  <i className="is-green">↗</i><span><strong>Analyse this game</strong><small>Opens GAA Analysis filtered to this game</small></span>
+                </button>
+              )}
+              {!current?.shared && (
+                <button type="button" className="sg-option" onClick={() => setShowMove((v) => !v)} disabled={!moveTargets.length}>
+                  <i className="is-blue">⇄</i><span><strong>Move to another dataset</strong><small>{moveTargets.length ? moveTargets.map((d) => d.name).join(', ') : 'You have no other datasets'}</small></span>
+                </button>
+              )}
+              {showMove && (
+                <div className="sg-move-list">
+                  {moveTargets.map((d) => (
+                    <button key={d.name} type="button" className="sg-btn sg-btn-outline" onClick={() => moveGameToDataset(gameMenu, d.name)}>Move to {d.name}</button>
+                  ))}
+                </div>
+              )}
+              {!current?.shared && (
+                <button type="button" className="sg-option is-danger" onClick={() => handleDeleteGame(gameMenu)}>
+                  <i className="is-red">✕</i><span><strong>Delete game</strong><small>Asks you to confirm first</small></span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </Modal>
+
+      {/* Dataset options + safe delete */}
+      <Modal isOpen={datasetMenuOpen && !!current} onRequestClose={() => setDatasetMenuOpen(false)} className={sheetClass} overlayClassName={overlayClass} contentLabel="Dataset options">
+        {current && (
+          <>
+            <div className="sg-sheet-head">
+              <div>
+                <h2>{current.name}</h2>
+                <span className="sg-muted">{current.games.length} game{current.games.length === 1 ? '' : 's'}{current.shared ? ' · Shared with you' : current.isPublished ? ' · Published' : ''}</span>
+              </div>
+              <button type="button" className="sg-link-btn" onClick={() => setDatasetMenuOpen(false)}>Close</button>
+            </div>
+            <div className="sg-options">
+              {isGAA && (
+                <button type="button" className="sg-option" onClick={() => { setDatasetMenuOpen(false); analyse(current.name); }}>
+                  <i className="is-green">↗</i><span><strong>Analyse dataset</strong></span>
+                </button>
+              )}
+              <button type="button" className="sg-option" onClick={() => { setDatasetMenuOpen(false); handleDownloadDataset(current.name); }}>
+                <i className="is-purple">↓</i><span><strong>Download (JSON)</strong></span>
+              </button>
+              {!current.shared && (
+                <button
+                  type="button"
+                  className="sg-option"
+                  onClick={() => { setDatasetMenuOpen(false); if (current.isPublished) setIsUpdateModalOpen(true); else setIsPublishModalOpen(true); }}
+                >
+                  <i className="is-amber">↻</i><span><strong>{current.isPublished ? 'Update published version' : 'Publish dataset'}</strong></span>
+                </button>
+              )}
+              {!current.shared && !deleteOpen && (
+                <button type="button" className="sg-option is-danger" onClick={() => setDeleteOpen(true)}>
+                  <i className="is-red">✕</i><span><strong>Delete dataset</strong><small>Deletes all {current.games.length} games</small></span>
+                </button>
+              )}
+            </div>
+
+            {deleteOpen && !current.shared && (
+              <div className="sg-danger-box">
+                <strong>Delete the whole dataset?</strong>
+                <p>All {current.games.length} games in {current.name} will be deleted for good. Type <b>{current.name}</b> to confirm.</p>
+                <input
+                  type="text"
+                  value={deleteText}
+                  onChange={(e) => setDeleteText(e.target.value)}
+                  aria-label="Type the dataset name to confirm"
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                />
+                <div className="sg-danger-actions">
+                  <button type="button" className="sg-btn" onClick={() => { setDeleteOpen(false); setDeleteText(''); }}>Cancel</button>
+                  <button type="button" className="sg-btn sg-btn-danger" onClick={handleDeleteDataset} disabled={deleteText.trim() !== current.name}>
+                    Delete {current.games.length} games
+                  </button>
+                </div>
+              </div>
+            )}
+            {current.shared && <p className="sg-note">This dataset was shared with you, so you can analyse or download it but not change or delete it.</p>}
+          </>
+        )}
+      </Modal>
+
+      {isPublishModalOpen && current && (
         <PublishDataset
           isOpen={isPublishModalOpen}
-          onClose={closePublishModal}
-          datasetName={selectedDataset}
-          onPublishSuccess={handlePublishSuccessInternal}
-          apiUrl={process.env.REACT_APP_API_URL || 'http://localhost:5001'}
+          onClose={() => setIsPublishModalOpen(false)}
+          datasetName={current.name}
+          onPublishSuccess={onPublished}
+          apiUrl={API_URL}
           userType={userType}
         />
       )}
-
-      {isUpdateModalOpen && selectedDataset && (
+      {isUpdateModalOpen && current && (
         <UpdateDataset
           isOpen={isUpdateModalOpen}
-          onClose={closeUpdateModal}
-          datasetName={selectedDataset}
-          onUpdateSuccess={handleUpdateSuccess}
-          apiUrl={process.env.REACT_APP_API_URL || 'http://localhost:5001'}
+          onClose={() => setIsUpdateModalOpen(false)}
+          datasetName={current.name}
+          onUpdateSuccess={onUpdated}
+          apiUrl={API_URL}
           userType={userType}
         />
-      )}
-
-      {userType === '' ? (
-        <p>Please upgrade to access saved games.</p>
-      ) : (
-        <>
-          {datasetKeys.length === 0 ? (
-            <p>No saved games available for {selectedSport}.</p>
-          ) : (
-            datasetKeys.map((datasetName) => {
-              const { games, isPublished } = filteredDatasets[datasetName];
-              const filteredGames = analysisFilter === 'all' 
-                ? games 
-                : games.filter(game => getAnalysisType(game).toLowerCase() === analysisFilter.toLowerCase());
-              
-              return (
-                <div key={datasetName} className="dataset-section">
-                  <div className="dataset-header">
-                    <h3>Dataset: {datasetName}</h3>
-                    <div className="dataset-actions">
-                      <button
-                        className="download-dataset-button"
-                        onClick={() => handleDownloadDataset(datasetName)}
-                      >
-                        Download Dataset
-                      </button>
-                      {isPublished ? (
-                        <button
-                          className="update-dataset-button"
-                          onClick={() => handleUpdateDataset(datasetName)}
-                        >
-                          Update Dataset
-                        </button>
-                      ) : (
-                        <button
-                          className="publish-dataset-button"
-                          onClick={() => handlePublishDataset(datasetName)}
-                        >
-                          Publish Dataset
-                        </button>
-                      )}
-                      <button
-                        className="delete-dataset-button"
-                        onClick={() => handleDeleteDataset(datasetName)}
-                      >
-                        Delete Dataset
-                      </button>
-                    </div>
-                  </div>
-                  {filteredGames.length === 0 ? (
-                    <p>No games {analysisFilter !== 'all' ? `of type ${analysisFilter}` : ''} in this dataset for {selectedSport}.</p>
-                  ) : (
-                    <ul className="saved-games-list">
-                      {filteredGames.map((game) => {
-                        const gameId = game.gameId || game.gameName;
-                        const isCurrentlyLoading = loadingGame === gameId;
-                        
-                        return (
-                          <li key={gameId} className={`saved-game-item ${getAnalysisType(game)}`}>
-                            <div className="game-info">
-                              <span className="game-name-saved-games">{game.gameName}</span>
-                              {getAnalysisType(game) === 'video' ? (
-                                <FaVideo className="analysis-icon video" title="Video Analysis" />
-                              ) : (
-                                <FaMap className="analysis-icon pitch" title="Pitch Analysis" />
-                              )}
-                              <span className="game-date">
-                                {game.sport ? `${game.sport} - ` : ''}
-                                {game.matchDate ? new Date(game.matchDate).toLocaleDateString() : 'N/A'}
-                                {game.gameDataCount ? ` (${game.gameDataCount} events)` : ''}
-                              </span>
-                            </div>
-                            <div className="game-actions">
-                              <button
-                                className="load-button"
-                                onClick={() => handleLoadGame(game)}
-                                disabled={isCurrentlyLoading}
-                              >
-                                {isCurrentlyLoading ? 'Loading...' : 'Load'}
-                              </button>
-                              <button
-                                className="move-button"
-                                onClick={() => handleMoveGame(game, datasetName)}
-                                title="Move to different dataset"
-                                disabled={isCurrentlyLoading}
-                              >
-                                <FaExchangeAlt />
-                              </button>
-                              <button
-                                className="delete-button"
-                                onClick={() => handleDeleteGame(gameId, game.gameName)}
-                                disabled={isCurrentlyLoading}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </>
       )}
     </div>
   );

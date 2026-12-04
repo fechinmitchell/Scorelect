@@ -42,8 +42,8 @@
 .hm-header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .hm-hello { display: flex; flex-direction: column; gap: 4px; }
 .hm-hello .hm-muted { font-size: 14px; }
-.hm-hello h1 { margin: 0; font-size: 30px; font-weight: 800; }
-.hm-name {
+.hm-hello h1 { margin: 0; font-size: 30px; font-weight: 800; letter-spacing: -0.01em; }
+.hm-brand {
   background: linear-gradient(135deg, #a78bfa, #ec4899);
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }

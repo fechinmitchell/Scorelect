@@ -19,7 +19,7 @@ import { useCalibrationModel } from './Model2026';
 import { formatFixture } from './shotScoring';
 import {
   PITCH_H, HALF, scoreLine, madeOf, madeWithPct,
-  gameLabel, normaliseGames, filterShots, statsFor, groupStats, loadDatasetGames,
+  gameLabel, gameTitle, normaliseGames, filterShots, statsFor, groupStats, loadDatasetGames,
 } from './gaaData';
 import useIsPhone from './useIsPhone';
 import './GAAAnalysisDashboard.css';
@@ -129,7 +129,7 @@ function parseUpload(text, fileName) {
 
 /* ============================== pitch ============================== */
 // Half pitch drawn with the goal on the left; "vertical" turns it so the goal is at the top
-function PitchMap({ shots, colors, vertical, onShotClick, width, height, small }) {
+function PitchMap({ shots, colors, vertical, onShotClick, width, height, small, dotR }) {
   const ordered = useMemo(
     () => shots.filter((s) => !s._noPos).sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]),
     [shots]
@@ -140,7 +140,7 @@ function PitchMap({ shots, colors, vertical, onShotClick, width, height, small }
     : HALF;
   const vbW = vertical ? PITCH_H : HALF;
   const vbH = vertical ? depth : PITCH_H;
-  const r = small ? 1.05 : 1.2;
+  const r = dotR || (small ? 1.05 : 1.2);
   return (
     <svg
       className="gd-pitch-svg"
@@ -533,36 +533,75 @@ function ReportPage({ title, filterText, totals, teams, scorers, shots, colors }
 }
 
 /* ============================== small modals ============================== */
+const RESULT_LABEL = { point: 'Point', goal: 'Goal', miss: 'Miss', blocked: 'Blocked' };
+const cap = (t) => (t ? String(t).charAt(0).toUpperCase() + String(t).slice(1) : '—');
+
 function ShotDetails({ shot, colors, onClose }) {
   if (!shot) return null;
   const ev = shot.ev;
-  const rows = [
-    ['Player', shot.playerName],
-    ['Team', shot.team],
-    ['Game', formatFixture(shot.gameName)],
-    ['Minute', shot.minute || '—'],
-    ['Action', shot.action || '—'],
-    ['Distance', `${f1(ev.dist)}m`],
-    ['Result', ev.scored ? `${ev.value} point${ev.value === 1 ? '' : 's'}${ev.twoPointer ? ' · 2-pointer' : ''}${ev.goals ? ' · goal' : ''}` : 'Not scored'],
-    ...(ev.isGoalAttempt ? [] : [['Outside the 40m arc', ev.twoPtZone ? 'Yes (worth 2)' : 'No']]),
-    [ev.isGoalAttempt ? 'xG' : 'xP', f2(ev.isGoalAttempt ? ev.xG : ev.xP)],
-    ['xScore', f2(ev.xP + ev.xG * 3)],
-    ['Foot', shot.foot || '—'],
-    ['Pressure', shot.pressure || '—'],
-    ['Position', typeof shot.position === 'string' ? shot.position : (shot.position?.type || '—')],
-  ];
+  // ev.xP is already doubled for shots from outside the arc; show the raw chance as well
+  const rawXP = ev.twoPtZone ? ev.xP / 2 : ev.xP;
+  const xScore = ev.xP + ev.xG * 3;
+  const chance = ev.isGoalAttempt ? ev.xG : rawXP;
+  const position = typeof shot.position === 'string' ? shot.position : shot.position?.type;
+  const result = ev.scored
+    ? `${ev.goals ? 'Goal' : ev.twoPointer ? '2-pointer' : 'Point'} · ${ev.value} point${ev.value === 1 ? '' : 's'}`
+    : `${cap(shot.action)} · not scored`;
+  const xScoreNote = ev.isGoalAttempt
+    ? 'xG × 3 (a goal is worth 3)'
+    : ev.twoPtZone ? 'xP × 2 (worth 2 from outside the arc)' : 'xP × 1';
+
   return (
-    <>
+    <div className="gd-shotd">
       <div className="gd-sheet-head">
-        <h2><i className="gd-dot" style={{ background: colors[shot.kind] }} />Shot details</h2>
+        <div className="gd-shotd-who">
+          <span className="gd-shotd-result" style={{ background: `${colors[shot.kind]}22`, color: colors[shot.kind], borderColor: `${colors[shot.kind]}66` }}>
+            <i style={{ background: colors[shot.kind] }} />{RESULT_LABEL[shot.kind]}
+          </span>
+          <h2>{shot.playerName || 'Unknown player'}</h2>
+          <span className="gd-muted">{shot.team}{shot.minute ? ` · ${shot.minute}'` : ''}</span>
+        </div>
         <button type="button" className="gd-link-btn" onClick={onClose}>Close</button>
       </div>
-      <dl className="gd-details">
-        {rows.map(([k, v]) => (
-          <div key={k}><dt>{k}</dt><dd>{v}</dd></div>
-        ))}
+
+      <div className="gd-shotd-game">{gameTitle(shot.gameName, shot.matchDate)}</div>
+
+      <div className="gd-shotd-body">
+        <div className="gd-shotd-map">
+          <PitchMap shots={[shot]} colors={colors} dotR={2.2} />
+        </div>
+        <div className="gd-shotd-stats">
+          <div className="gd-shotd-tile">
+            <span>Distance</span>
+            <strong>{f1(ev.dist)}m</strong>
+            <small>{ev.isGoalAttempt ? 'goal attempt' : ev.twoPtZone ? 'outside the 40m arc' : 'inside the 40m arc'}</small>
+          </div>
+          <div className="gd-shotd-tile">
+            <span>{ev.isGoalAttempt ? 'xG' : 'xP'}</span>
+            <strong>{f2(chance)}</strong>
+            <small>{Math.round(chance * 100)}% chance of scoring</small>
+          </div>
+          <div className="gd-shotd-tile is-accent">
+            <span>xScore</span>
+            <strong>{f2(xScore)}</strong>
+            <small>{xScoreNote}</small>
+          </div>
+          <div className="gd-shotd-tile">
+            <span>Result</span>
+            <strong className={ev.scored ? 'is-up' : 'is-down'}>{ev.scored ? `+${ev.value}` : '0'}</strong>
+            <small>{result}</small>
+          </div>
+        </div>
+      </div>
+
+      <dl className="gd-shotd-list">
+        <div><dt>Action</dt><dd>{cap(shot.action)}</dd></div>
+        <div><dt>Foot</dt><dd>{cap(shot.foot)}</dd></div>
+        <div><dt>Pressure</dt><dd>{shot.pressure === undefined || shot.pressure === '' ? '—' : cap(shot.pressure)}</dd></div>
+        <div><dt>Position</dt><dd>{cap(position)}</dd></div>
+        {ev.isPlaced && <div><dt>Type</dt><dd>Placed ball</dd></div>}
       </dl>
-    </>
+    </div>
   );
 }
 

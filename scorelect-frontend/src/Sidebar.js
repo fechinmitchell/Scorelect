@@ -127,7 +127,12 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     onNavigate(path);
   }, [onNavigate]);
 
-  // Handle logo clicks: triple-click triggers admin login, single-click navigates to sport selection.
+  // Scorelect is GAA-only for now: if an old choice of another sport was saved, switch back to GAA
+  useEffect(() => {
+    if (selectedSport !== 'GAA' && onSportChange) onSportChange('GAA');
+  }, [selectedSport, onSportChange]);
+
+  // Handle logo clicks: triple-click opens admin login, a single click goes Home.
   const handleLogoClick = () => {
     const newCount = logoClickCount + 1;
     setLogoClickCount(newCount);
@@ -135,7 +140,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     if (newCount >= 3) {
       go('/admin-login');
     } else {
-      go('/select-sport');
+      go('/');
     }
   };
 
@@ -185,27 +190,8 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
         .then(() => go('/signin'));
       return;
     }
-    if (selectedSport) {
-      if (selectedSport.toUpperCase() === 'SOCCER') {
-        go('/analysis-soccer');
-      } else if (selectedSport.toUpperCase() === 'GAA') {
-        // Straight to the dashboard: data is chosen or uploaded on that page
-        go('/analysis/gaa-dashboard');
-      } else {
-        Swal.fire('Sport Not Supported', 'Analysis is available only for Soccer and GAA.', 'info');
-      }
-    } else {
-      Swal.fire('Select Sport', 'Please select a sport from the dropdown.', 'warning');
-    }
-  };
-
-  const handleScoutingClick = () => {
-    Swal.fire({
-      title: 'Coming Soon!',
-      text: 'Scouting is under development.',
-      icon: 'info',
-      confirmButtonText: 'OK',
-    });
+    // GAA only: straight to the dashboard (data is chosen or uploaded on that page)
+    go('/analysis/gaa-dashboard');
   };
 
   // Sign out asks for confirmation; signed-out users go to sign in
@@ -236,9 +222,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     { key: 'saved', label: 'Saved Games', icon: <FaSave />, onClick: () => go('/saved-games'), path: '/saved-games' },
     { key: 'howto', label: 'How To', icon: <FaQuestionCircle />, onClick: () => go('/howto'), path: '/howto' },
     { key: 'sep-analytics', separator: 'Analytics' },
-    selectedSport === 'GAA'
-      ? { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' }
-      : { key: 'scouting', label: 'Scouting', icon: <FaChartLine />, onClick: handleScoutingClick },
+    { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' },
     { key: 'team-data', label: 'Team Data', icon: <FaDatabase />, onClick: () => go('/team-data-gaa'), path: '/team-data-gaa' },
     { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis' },
     { key: 'sep-account', separator: 'Account' },
@@ -317,20 +301,6 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
           </button>
         </div>
 
-        <label className="sb-sport">
-          <span>Sport</span>
-          <select
-            value={selectedSport}
-            onChange={(e) => onSportChange(e.target.value)}
-            tabIndex={open ? 0 : -1}
-          >
-            <option value="GAA">GAA</option>
-            <option value="Soccer">Soccer</option>
-            <option value="Basketball">Basketball</option>
-            <option value="AmericanFootball">American Football</option>
-          </select>
-        </label>
-
         <ul className="sb-list">
           {items.map(item => (item.separator
             ? <li key={item.key} className="sb-sep">{item.separator}</li>
@@ -358,7 +328,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
 Sidebar.propTypes = {
   onNavigate: PropTypes.func.isRequired,
   onLogout: PropTypes.func.isRequired,
-  onSportChange: PropTypes.func.isRequired,
+  onSportChange: PropTypes.func,
   selectedSport: PropTypes.string,
 };
 

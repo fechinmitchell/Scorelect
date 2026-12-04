@@ -49,18 +49,16 @@ function ChevronLeft() {
   );
 }
 
-// X-axis label: "v Cork" with the date underneath (phone: short opponent only)
+// X-axis label: just the match date (the opponent is in the tooltip and the match list)
 function MatchTick({ x, y, payload, rows, compact }) {
   const row = rows[payload.index];
   if (!row) return null;
+  const label = row.matchDate
+    ? new Date(row.matchDate).toLocaleDateString('en-IE', compact ? { day: 'numeric', month: 'numeric' } : { day: 'numeric', month: 'short' })
+    : `G${payload.index + 1}`;
   return (
     <g transform={`translate(${x},${y})`}>
-      <text x={0} y={0} dy={14} textAnchor="middle" fill="#d4d4dc" fontSize={compact ? 11 : 12}>
-        {compact ? row.opponent.slice(0, 3).toUpperCase() : `v ${row.opponent}`}
-      </text>
-      {!compact && (
-        <text x={0} y={0} dy={30} textAnchor="middle" fill="#8a8a96" fontSize={11}>{row.dateLabel}</text>
-      )}
+      <text x={0} y={0} dy={14} textAnchor="middle" fill="#a1a1aa" fontSize={compact ? 10 : 12}>{label}</text>
     </g>
   );
 }
@@ -268,14 +266,15 @@ export default function TeamTrends() {
 
               <div className="tp-chart-box">
                 <ResponsiveContainer width="100%" height={isPhone ? 230 : 380}>
-                  <LineChart data={rows} margin={{ top: 12, right: isPhone ? 8 : 20, left: isPhone ? -22 : -6, bottom: isPhone ? 4 : 18 }}>
+                  <LineChart data={rows} margin={{ top: 12, right: isPhone ? 10 : 20, left: isPhone ? -22 : -6, bottom: 4 }}>
                     <CartesianGrid stroke="rgba(255,255,255,0.08)" vertical={false} />
                     <XAxis
                       dataKey="index"
-                      interval={0}
+                      interval={isPhone ? 'preserveStartEnd' : 0}
+                      minTickGap={isPhone ? 6 : 4}
                       tickLine={false}
                       axisLine={{ stroke: 'rgba(255,255,255,0.15)' }}
-                      height={isPhone ? 26 : 44}
+                      height={26}
                       tick={<MatchTick rows={rows} compact={isPhone} />}
                     />
                     <YAxis stroke="#8a8a96" tickLine={false} axisLine={false} allowDecimals={false} width={44} fontSize={12} />

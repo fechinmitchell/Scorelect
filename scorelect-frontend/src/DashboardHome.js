@@ -10,7 +10,6 @@ import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { SavedGamesContext } from './components/SavedGamesContext';
 import { GameContext } from './GameContext';
-import { useAuth } from './AuthContext';
 import { useCalibrationModel } from './components/Model2026';
 import {
   HALF, PITCH_H, normaliseGames, statsFor, groupStats, scoreLine, madeWithPct,
@@ -37,13 +36,6 @@ function dateOf(g) {
 }
 const fmtDay = (d) => (d ? d.toLocaleDateString(undefined, { day: '2-digit', month: 'short' }) : '—');
 const byDateDesc = (a, b) => (dateOf(b)?.getTime() || 0) - (dateOf(a)?.getTime() || 0);
-
-function firstName(user) {
-  if (!user) return '';
-  const n = user.displayName || (user.email ? user.email.split('@')[0] : '');
-  const first = String(n).split(/[\s._-]+/)[0] || '';
-  return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
-}
 
 function readStore(storage, key) {
   try { return JSON.parse(storage.getItem(key) || 'null'); } catch { return null; }
@@ -167,7 +159,6 @@ const Skeleton = ({ h = 60 }) => <div className="hm-skeleton" style={{ height: h
 const DashboardHome = ({ selectedSport }) => {
   const { datasets = {}, fetchFullGameData, loading } = useContext(SavedGamesContext);
   const { setLoadedCoords } = useContext(GameContext);
-  const { currentUser } = useAuth();
   const { calibrationModel } = useCalibrationModel();
   const navigate = useNavigate();
   const isPhone = useIsPhone();
@@ -283,14 +274,13 @@ const DashboardHome = ({ selectedSport }) => {
   const today = new Date().toLocaleDateString(undefined, isPhone
     ? { weekday: 'short', day: 'numeric', month: 'short' }
     : { weekday: 'long', day: 'numeric', month: 'long' });
-  const name = firstName(currentUser);
   const pageClass = `hm-page ${isPhone ? 'is-phone' : ''}`;
 
   const header = (
     <header className="hm-header">
       <div className="hm-hello">
-        <span className="hm-muted">{today} · {selectedSport}</span>
-        <h1>Welcome back{name ? <>, <span className="hm-name">{name}</span></> : ''}</h1>
+        <h1 className="hm-brand">Scorelect</h1>
+        <span className="hm-muted">{today}</span>
       </div>
       {!isPhone && (
         <>

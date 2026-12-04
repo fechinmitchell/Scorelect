@@ -5,7 +5,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import {
   evaluateShot, emptyTotals, addToTotals, finishTotals, matchKey,
-  getMatchTeams, formatFixture, playerNameOf, teamOf,
+  getMatchTeams, playerNameOf, teamOf,
 } from './shotScoring';
 
 export const PITCH_W = 145;
@@ -20,10 +20,47 @@ export const scoreLine = (t) => `${t.goals}-${String(t.points).padStart(2, '0')}
 export const madeOf = (made, att) => `${made}/${att}`;
 export const madeWithPct = (made, att) => `${made}/${att} (${att ? Math.round((made / att) * 100) : 0}%)`;
 
-// Name shown for a saved game: "bective_navan_league" -> "Bective v Navan"
+// Saved game names look like "Bective_OmahonysCH_2nd_Championship_2026_09_05".
+// Split them into the two teams, the extra words and the date.
+export function parseGameName(gameName = '') {
+  const raw = String(gameName || '').trim();
+  if (!raw.includes('_')) return { teams: [], extra: '', date: null, raw };
+  let parts = raw.split('_').filter(Boolean);
+  let date = null;
+  const n = parts.length;
+  if (n >= 3 && /^\d{4}$/.test(parts[n - 3]) && /^\d{1,2}$/.test(parts[n - 2]) && /^\d{1,2}$/.test(parts[n - 1])) {
+    date = new Date(Number(parts[n - 3]), Number(parts[n - 2]) - 1, Number(parts[n - 1]));
+    parts = parts.slice(0, -3);
+  } else if (n >= 1 && /^\d{4}-\d{2}-\d{2}$/.test(parts[n - 1])) {
+    date = new Date(`${parts[n - 1]}T12:00:00`);
+    parts = parts.slice(0, -1);
+  }
+  const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  // "OmahonysCH" -> "Omahonys" (drops a short code stuck on the end of a team name)
+  const team = (t) => cap(t.replace(/([a-z])[A-Z]{2,3}$/, '$1'));
+  return {
+    teams: parts.slice(0, 2).map(team),
+    extra: parts.slice(2).map(cap).join(' '),
+    date: date && !Number.isNaN(date.getTime()) ? date : null,
+    raw,
+  };
+}
+
+// "Bective v Omahonys 2nd Championship 05/09/2026"
+export function gameTitle(gameName, matchDate, { withDate = true } = {}) {
+  const p = parseGameName(gameName);
+  if (!p.teams.length) return p.raw;
+  let d = matchDate ? new Date(matchDate) : null;
+  if (!d || Number.isNaN(d.getTime())) d = p.date;
+  const out = [p.teams.join(' v ')];
+  if (p.extra) out.push(p.extra);
+  if (withDate && d) out.push(d.toLocaleDateString('en-IE', { day: '2-digit', month: '2-digit', year: 'numeric' }));
+  return out.join(' ');
+}
+
+// Name shown in lists where the date is shown separately
 export function fixtureName(gameName = '') {
-  const s = String(gameName || '');
-  return s.includes('_') ? formatFixture(getMatchTeams(s)) : s;
+  return gameTitle(gameName, null, { withDate: false });
 }
 
 export function markerKind(ev) {
@@ -34,10 +71,7 @@ export function markerKind(ev) {
 }
 
 export function gameLabel(g) {
-  const name = formatFixture(g.name || g.id);
-  if (!g.date) return name;
-  const d = new Date(g.date);
-  return Number.isNaN(d.getTime()) ? name : `${name} (${d.toLocaleDateString()})`;
+  return gameTitle(g.name || g.id, g.date);
 }
 
 // Every shot gets: scoring (shared rules), one-side position for the map, match info

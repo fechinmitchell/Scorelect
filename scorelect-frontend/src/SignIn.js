@@ -1,143 +1,108 @@
+// src/SignIn.js
 import React, { useState } from 'react';
 import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { firestore } from './firebase';
 import { useNavigate } from 'react-router-dom';
-import './AuthForm.css';
-import backgroundImage from './assests/background/galwaybg.jpeg';
-import logo from './assests/logo/scorelectlogo.jpeg';
+import { firestore } from './firebase';
+import AuthShell, { PasswordField, authErrorText } from './AuthShell';
 
 const SignIn = () => {
+  const [mode, setMode] = useState('signin'); // 'signin' | 'reset'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('');
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetMessage, setResetMessage] = useState('');
-  const [showResetForm, setShowResetForm] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const navigate = useNavigate();
   const auth = getAuth();
 
-  // Function to refresh subscription status
-  const refreshSubscriptionStatus = async (uid, stripeCustomerId) => {
-    try {
-      const response = await fetch('https://your-backend-url.com/refresh-subscription-status', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ uid, stripeCustomerId }),
-      });
-
-      const data = await response.json();
-      if (response.ok) {
-        console.log('Subscription status updated successfully:', data);
-      } else {
-        console.error('Error updating subscription status:', data.error);
-      }
-    } catch (error) {
-      console.error('Error calling refresh subscription status API:', error);
-    }
-  };
+  const switchMode = (m) => { setMode(m); setError(''); setNotice(''); };
 
   const handleSignIn = async (e) => {
     e.preventDefault();
     setLoading(true);
+    setError('');
     try {
-      await signInWithEmailAndPassword(auth, email, password);
-      const user = auth.currentUser;
-      if (user) {
-        // Check if user document exists and has email
-        const userDocRef = doc(firestore, 'users', user.uid);
-        const userDoc = await getDoc(userDocRef);
-        if (!userDoc.exists() || !userDoc.data().email) {
-          // Update Firestore user document with email
-          await setDoc(userDocRef, { email: user.email }, { merge: true });
-        }
-
-        // Check if user has a Stripe customer ID and refresh subscription status
-        const userData = userDoc.data();
-        if (userData && userData.stripeCustomerId) {
-          await refreshSubscriptionStatus(user.uid, userData.stripeCustomerId);
-        }
-
-        setMessage('Successfully signed in!');
-        navigate('/');
+      const { user } = await signInWithEmailAndPassword(auth, email.trim(), password);
+      // Make sure the user document has the email on it
+      try {
+        const ref = doc(firestore, 'users', user.uid);
+        const snap = await getDoc(ref);
+        if (!snap.exists() || !snap.data().email) await setDoc(ref, { email: user.email }, { merge: true });
+      } catch (docErr) {
+        console.warn('Could not update the user record', docErr); // not a reason to stop sign-in
       }
-    } catch (error) {
-      console.error('Error signing in:', error);
-      setMessage(error.message);
+      navigate('/');
+    } catch (err) {
+      console.error('Error signing in:', err);
+      setError(authErrorText(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handlePasswordReset = async (e) => {
+  const handleReset = async (e) => {
     e.preventDefault();
+    setLoading(true);
+    setError('');
     try {
-      await sendPasswordResetEmail(auth, resetEmail);
-      setResetMessage('Password reset email sent!');
-    } catch (error) {
-      console.error('Error sending password reset email:', error);
-      setResetMessage(error.message);
+      await sendPasswordResetEmail(auth, email.trim());
+      setNotice(`If there's an account for ${email.trim()}, a reset link is on its way. Check your inbox and spam folder.`);
+    } catch (err) {
+      console.error('Error sending password reset email:', err);
+      if (err.code === 'auth/user-not-found') {
+        // Don't reveal whether an account exists
+        setNotice(`If there's an account for ${email.trim()}, a reset link is on its way. Check your inbox and spam folder.`);
+      } else {
+        setError(authErrorText(err));
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
+  if (mode === 'reset') {
+    return (
+      <AuthShell>
+        <form onSubmit={handleReset} className="au-form">
+          <div className="au-head">
+            <h2>Reset your password</h2>
+            <p>Enter your email and we'll send you a link to choose a new password.</p>
+          </div>
+          {error && <div className="au-alert is-error" role="alert">{error}</div>}
+          {notice && <div className="au-alert is-ok" role="status">{notice}</div>}
+          <div className="au-field">
+            <label htmlFor="au-reset-email">Email</label>
+            <input id="au-reset-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required autoFocus />
+          </div>
+          <button type="submit" className="au-btn au-btn-primary" disabled={loading}>{loading ? 'Sending…' : 'Send reset link'}</button>
+          <button type="button" className="au-link au-center" onClick={() => switchMode('signin')}>← Back to sign in</button>
+        </form>
+      </AuthShell>
+    );
+  }
+
   return (
-    <div className="auth-container" style={{ backgroundImage: `url(${backgroundImage})` }}>
-      {showResetForm ? (
-        <form onSubmit={handlePasswordReset} className="auth-form">
-          <img src={logo} alt="Scorelect Logo" className="logo" />
-          <h2>Reset Password</h2>
-          {resetMessage && <div className="auth-message">{resetMessage}</div>}
-          <input
-            type="email"
-            value={resetEmail}
-            onChange={(e) => setResetEmail(e.target.value)}
-            placeholder="Email"
-            required
-          />
-          <button type="submit">Send Reset Email</button>
-          <button type="button" onClick={() => setShowResetForm(false)} className="switch-auth">
-            Back to Sign In
-          </button>
-        </form>
-      ) : (
-        <form onSubmit={handleSignIn} className="auth-form">
-          <img src={logo} alt="Scorelect Logo" className="logo" />
-          <h2>Sign In</h2>
-          {message && <div className="auth-message">{message}</div>}
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Email"
-            required
-          />
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Password"
-            required
-          />
-          <button type="submit" disabled={loading}>
-            {loading ? 'Signing In...' : 'Sign In'}
-          </button>
-          <div className="switch-auth">
-            <span>Don't have an account?</span>
-            <button type="button" onClick={() => navigate('/signup')} className="link-button">
-              Sign Up
-            </button>
-          </div>
-          <div className="switch-auth">
-            <button type="button" onClick={() => setShowResetForm(true)} className="link-button">
-              Forgot Password?
-            </button>
-          </div>
-        </form>
-      )}
-    </div>
+    <AuthShell>
+      <form onSubmit={handleSignIn} className="au-form">
+        <div className="au-head">
+          <h2>Sign in</h2>
+          <p>Welcome back. Sign in to see your games and analysis.</p>
+        </div>
+        {error && <div className="au-alert is-error" role="alert">{error}</div>}
+        <div className="au-field">
+          <label htmlFor="au-email">Email</label>
+          <input id="au-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required />
+        </div>
+        <PasswordField id="au-password" label="Password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" />
+        <button type="button" className="au-link au-right" onClick={() => switchMode('reset')}>Forgot password?</button>
+        <button type="submit" className="au-btn au-btn-primary" disabled={loading}>{loading ? 'Signing in…' : 'Sign in'}</button>
+        <div className="au-switch">
+          <span>New to Scorelect?</span>
+          <button type="button" className="au-link" onClick={() => navigate('/signup')}>Create an account</button>
+        </div>
+      </form>
+    </AuthShell>
   );
 };
 

@@ -105,13 +105,17 @@ export function normaliseGames(games = [], calibrationModel) {
       };
       const ev = evaluateShot(shot, calibrationModel);
       const left = x <= HALF;
+      const screenY = isVideo ? y : PITCH_H - y;
       shots.push({
         ...shot,
         ev,
         kind: markerKind(ev),
         matchTeams: getMatchTeams(gameName),
         fx: left ? x : PITCH_W - x, // metres out from the end line
-        fy: left ? y : PITCH_H - y, // across the pitch
+        // Across the pitch, as drawn on screen. The tagging pitch saves y with 0 at the
+        // bottom (it draws pitchHeight - y), so flip it to match; video tags are already
+        // top-down. Right-half shots are then turned round so every shot faces the left goal.
+        fy: left ? screenY : PITCH_H - screenY,
         _noPos: noPos,
         _id: `${gameId}#${si}`,
       });

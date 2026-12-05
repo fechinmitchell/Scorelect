@@ -22,7 +22,11 @@ import {
   FaChartLine,
   FaBars,
   FaTimes,
+  FaUsers,
+  FaUserShield,
 } from 'react-icons/fa';
+import { useClub } from './components/ClubContext';
+import { initials, ROLE_LABEL } from './components/clubs';
 import { doc, getDoc } from 'firebase/firestore';
 import { firestore } from './firebase';
 
@@ -44,6 +48,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
   const [isPhone, setIsPhone] = useState(isPhoneScreen);
   const { userRole, setUserRole } = useUser();
   const { currentUser } = useAuth();
+  const { user, activeClub, clubs, role, status: clubStatus, isAdmin: clubAdmin, switchClub } = useClub();
   const [loading, setLoading] = useState(false);
   const [logoClickCount, setLogoClickCount] = useState(0);
   const [permissions, setPermissions] = useState({});
@@ -226,6 +231,8 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     { key: 'team-data', label: 'Team Data', icon: <FaDatabase />, onClick: () => go('/team-data-gaa'), path: '/team-data-gaa' },
     { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis' },
     { key: 'sep-account', separator: 'Account' },
+    ...(user ? [{ key: 'club', label: activeClub ? 'Club' : 'Set up a club', icon: <FaUsers />, onClick: () => go(activeClub ? '/club' : '/club/new'), path: '/club' }] : []),
+    ...(clubAdmin ? [{ key: 'admin', label: 'Admin', icon: <FaUserShield />, onClick: () => go('/admin'), path: '/admin' }] : []),
     { key: 'profile', label: loading ? 'Loading…' : 'Profile', icon: <FaUserCircle />, onClick: fetchUserData, path: '/profile', busy: loading },
     isLoggedIn
       ? { key: 'signout', label: 'Sign Out', icon: <FaSignOutAlt />, onClick: handleLogoutClick }
@@ -300,6 +307,26 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
             {isPhone ? <FaTimes /> : <FaChevronLeft />}
           </button>
         </div>
+
+        {activeClub && (
+          <div className="sb-club">
+            <span className="sb-club-crest" style={{ background: activeClub.colours?.[0] || '#2f8f4e', color: activeClub.colours?.[1] || '#fff' }}>{initials(activeClub.name)}</span>
+            <span className="sb-club-text">
+              {clubs.length > 1 ? (
+                <select
+                  className="sb-club-select"
+                  value={activeClub.id}
+                  onChange={(e) => { switchClub(e.target.value); setOpen(false); }}
+                  aria-label="Switch club"
+                  tabIndex={open ? 0 : -1}
+                >
+                  {clubs.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+              ) : <strong>{activeClub.name}</strong>}
+              <small>{ROLE_LABEL[role] || ''}{clubStatus.active ? '' : ' · plan paused'}</small>
+            </span>
+          </div>
+        )}
 
         <ul className="sb-list">
           {items.map(item => (item.separator

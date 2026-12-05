@@ -63,6 +63,13 @@ import ManualTaggingSoccer from './ManualTaggingSoccer';
 import AIAssistedTaggingSoccer from './AIAssistedTaggingSoccer';
 import AITrainingModelArena from './AITrainingModelArena'; // Add this import
 
+/* Club accounts */
+import { ClubProvider } from './components/ClubContext';
+import ClubSetup from './ClubSetup';
+import ClubPage from './ClubPage';
+import JoinClub from './JoinClub';
+import AdminClubs from './AdminClub';
+
 /* AI-powered dashboard (layout + nested routes) */
 import AIGAADashboard from './AIDashboard/AIGAADashboard';
 
@@ -203,6 +210,7 @@ const App = () => {
   /* ────────────── JSX ────────────── */
   return (
     <SavedGamesProvider>
+      <ClubProvider>
       <SportsDataHubProvider>
         <div className="app">
           <ToastContainer />
@@ -252,6 +260,12 @@ const App = () => {
                   <Route path="/team/:teamName" element={<TeamDetails />} />
                   <Route path="/team-data-gaa" element={<TeamDataGAA />} />
                   
+                  {/* --------------- club accounts --------------- */}
+                  <Route path="/club" element={authLoading ? <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}><p>Loading...</p></div> : (user ? <ClubPage /> : <Navigate replace to="/signin" />)} />
+                  <Route path="/club/new" element={authLoading ? <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}><p>Loading...</p></div> : (user ? <ClubSetup /> : <Navigate replace to="/signin" />)} />
+                  <Route path="/join/:code" element={<JoinClub />} />
+                  <Route path="/admin" element={<AdminClubs />} />
+
                   {/* Admin-only routes - Protected */}
                   <Route path="/admin-login" element={<AdminLogin />} />
                   <Route path="/admin-settings" element={
@@ -290,6 +304,7 @@ const App = () => {
           </div>
         </div>
       </SportsDataHubProvider>
+      </ClubProvider>
     </SavedGamesProvider>
   );
 };

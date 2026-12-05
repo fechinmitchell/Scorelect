@@ -4,7 +4,7 @@
 // - uses the shared scoring rules, so numbers match Player Data and Team Trends
 // - laptop and phone layouts
 // - one-page A4 report with preview and PDF download
-import React, { useState, useEffect, useMemo, useContext, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import Modal from 'react-modal';
@@ -14,7 +14,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { useAuth } from '../AuthContext';
 import { useUser } from '../UserContext';
-import { SavedGamesContext } from './SavedGamesContext';
+import { useAnalysisData } from './ClubContext';
 import { useCalibrationModel } from './Model2026';
 import { formatFixture } from './shotScoring';
 import {
@@ -612,8 +612,9 @@ export default function GAAAnalysisDashboard() {
   const isPhone = useIsPhone();
   const { currentUser, loading: authLoading } = useAuth();
   const { userRole } = useUser() || {};
-  const savedCtx = useContext(SavedGamesContext) || {};
-  const { datasets = {}, fetchFullGameData } = savedCtx;
+  // Your club's games when you're in a club, otherwise your own saved games
+  const savedCtx = useAnalysisData();
+  const { datasets = {}, fetchFullGameData, sourceKey } = savedCtx;
   const { calibrationModel } = useCalibrationModel();
 
   const passed = location.state || {};
@@ -700,8 +701,9 @@ export default function GAAAnalysisDashboard() {
     if (!selected || selected === UPLOAD_KEY) return undefined;
     const ds = datasets[selected];
     if (!ds) return undefined;
-    if (cacheRef.current[selected]) {
-      setRawGames(cacheRef.current[selected]);
+    const cacheKey = `${sourceKey}|${selected}|${ds.games?.length || 0}`;
+    if (cacheRef.current[cacheKey]) {
+      setRawGames(cacheRef.current[cacheKey]);
       setLoadError('');
       return undefined;
     }
@@ -717,14 +719,14 @@ export default function GAAAnalysisDashboard() {
         setLoadError(`None of the ${failed.length} games in ${selected} could be loaded.`);
         return;
       }
-      if (!failed.length) cacheRef.current[selected] = games;
+      if (!failed.length) cacheRef.current[cacheKey] = games;
       try { localStorage.setItem(LAST_DATASET_KEY, selected); } catch { /* private mode */ }
       if (failed.length) {
         Swal.fire({ toast: true, position: 'top', timer: 4500, showConfirmButton: false, icon: 'warning', title: `${failed.length} of ${failed.length + games.length} games could not be loaded`, ...SWAL });
       }
     })();
     return () => { cancelled = true; };
-  }, [selected, datasets, fetchFullGameData, reloadKey]);
+  }, [selected, datasets, fetchFullGameData, reloadKey, sourceKey]);
 
   const chooseDataset = (name) => {
     if (name === selected) return;
@@ -1023,7 +1025,7 @@ export default function GAAAnalysisDashboard() {
       <h2>Couldn't load this data</h2>
       <p>{loadError} Check your connection and try again, or choose another dataset.</p>
       <div className="gd-empty-actions">
-        <button type="button" className="gd-btn gd-btn-primary" onClick={() => { delete cacheRef.current[selected]; setReloadKey((k) => k + 1); }}>Try again</button>
+        <button type="button" className="gd-btn gd-btn-primary" onClick={() => { cacheRef.current = {}; setReloadKey((k) => k + 1); }}>Try again</button>
         <button type="button" className="gd-btn" onClick={openUpload}>{iconUpload}Upload a file</button>
       </div>
     </section>

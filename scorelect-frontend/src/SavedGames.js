@@ -14,6 +14,7 @@ import { GameContext } from './GameContext';
 import { SavedGamesContext } from './components/SavedGamesContext';
 import { SportsDataHubContext } from './components/SportsDataHubContext';
 import { useCalibrationModel } from './components/Model2026';
+import { useClub, useAnalysisData } from './components/ClubContext';
 import { normaliseGames, statsFor, groupStats, scoreLine, madeOf, fixtureName, toPitchCoords } from './components/gaaData';
 import useIsPhone from './components/useIsPhone';
 import PublishDataset from './PublishDataset';
@@ -82,9 +83,18 @@ const IconChart = () => (
 
 /* ============================== page ============================== */
 const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
-  const {
-    datasets = {}, loading, fetchError, fetchSavedGames, fetchFullGameData, clearGameCache,
-  } = useContext(SavedGamesContext);
+  const saved = useContext(SavedGamesContext) || {};
+  const { fetchError, fetchSavedGames, clearGameCache } = saved;
+  // Coaches and players see their club's games, read-only
+  const club = useClub();
+  const viewer = club.isViewer;
+  const clubData = useAnalysisData();
+  const datasets = useMemo(() => (viewer ? clubData.datasets : saved.datasets) || {}, [viewer, clubData.datasets, saved.datasets]);
+  const loading = viewer ? clubData.loading : saved.loading;
+  // Club games already carry their shots
+  const fetchFullGameData = useMemo(() => (viewer
+    ? async (id) => Object.values(datasets).flatMap((d) => d.games || []).find((g) => g.gameId === id) || {}
+    : saved.fetchFullGameData), [viewer, datasets, saved.fetchFullGameData]);
   const { fetchPublishedDatasets } = useContext(SportsDataHubContext) || {};
   const { setLoadedCoords } = useContext(GameContext);
   const { calibrationModel } = useCalibrationModel();
@@ -122,14 +132,14 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
         name,
         games,
         isPublished: !!info.isPublished,
-        shared: isSharedDataset(name, info, uid),
+        shared: viewer || isSharedDataset(name, info, uid),
         latest,
         shots: games.reduce((n, g) => n + (Number(g.gameDataCount) || 0), 0),
       });
     });
     // Your own datasets first (latest activity first), then shared ones
     return list.sort((a, b) => (a.shared - b.shared) || ((b.latest || 0) - (a.latest || 0)) || a.name.localeCompare(b.name));
-  }, [datasets, selectedSport, uid]);
+  }, [datasets, selectedSport, uid, viewer]);
 
   const current = sportDatasets.find((d) => d.name === selectedName) || sportDatasets[0] || null;
   const ownDatasets = sportDatasets.filter((d) => !d.shared);
@@ -389,6 +399,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
 
   const handleRefresh = async () => {
     setRefreshing(true);
+    if (viewer) { club.reloadClubData(); setRefreshing(false); toast('Club games updated'); return; }
     try {
       clearGameCache();
       await Promise.resolve(fetchSavedGames());
@@ -420,7 +431,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
 
   /* ============================== states ============================== */
   const pageClass = `sg-page ${isPhone ? 'is-phone' : ''}`;
-  const title = <h1 className="sg-title">Saved Games</h1>;
+  const title = <h1 className="sg-title">{viewer ? 'Club games' : 'Saved Games'}</h1>;
 
   if (loading) {
     return (
@@ -456,7 +467,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
       <div className={pageClass}>
         <header className="sg-header">{title}</header>
         <section className="sg-card sg-empty">
-          <h2>No saved {selectedSport} games yet</h2>
+          <h2>{viewer ? `${club.activeClub?.name || 'Your club'} hasn't saved any games yet` : `No saved ${selectedSport} games yet`}</h2>
           <p>Tag a match on the pitch and save it. It will show up here.</p>
           <button type="button" className="sg-btn sg-btn-primary" onClick={() => navigate('/pitch')}>Tag a match</button>
         </section>
@@ -470,7 +481,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
     `${d.games.length} game${d.games.length === 1 ? '' : 's'}`,
     dateRange(d.games),
     d.shots ? `${d.shots.toLocaleString()} shots tagged` : '',
-    d.shared ? 'Shared with you' : (d.isPublished ? 'Published' : ''),
+    viewer ? (club.activeClub?.name || '') : d.shared ? 'Shared with you' : (d.isPublished ? 'Published' : ''),
   ].filter(Boolean).join(' · ');
 
   const searchBox = (
@@ -510,7 +521,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
             >
               <span className="sg-dataset-top">
                 <strong>{d.name}</strong>
-                {d.shared && <span className="sg-badge">Shared</span>}
+                {d.shared && !viewer && <span className="sg-badge">Shared</span>}
               </span>
               <span className="sg-muted">{d.games.length} game{d.games.length === 1 ? '' : 's'}{d.latest ? ` · last ${fmtFull(d.latest)}` : ''}</span>
             </button>
@@ -527,7 +538,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               </div>
               <div className="sg-spacer" />
               {isGAA && <button type="button" className="sg-btn sg-btn-primary" onClick={() => analyse(current.name)}><IconChart />Analyse dataset</button>}
-              <button type="button" className="sg-btn" onClick={() => handleDownloadDataset(current.name)}>Download</button>
+              {!viewer && <button type="button" className="sg-btn" onClick={() => handleDownloadDataset(current.name)}>Download</button>}
               {!current.shared && (current.isPublished
                 ? <button type="button" className="sg-btn" onClick={() => setIsUpdateModalOpen(true)}>Update published</button>
                 : <button type="button" className="sg-btn" onClick={() => setIsPublishModalOpen(true)}>Publish</button>)}
@@ -541,7 +552,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                 </select>
               </label>
               <span className="sg-spacer" />
-              <span className="sg-muted">Open = load onto the pitch{isGAA ? ' · Analyse = open in GAA Analysis' : ''}</span>
+              <span className="sg-muted">{viewer ? 'Analyse = open in GAA Analysis' : `Open = load onto the pitch${isGAA ? ' · Analyse = open in GAA Analysis' : ''}`}</span>
             </div>
 
             <div className="sg-table" role="table" aria-label="Games">
@@ -564,11 +575,11 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                         </span>
                         <span>{g.gameDataCount || '—'}</span>
                         <span className="sg-actions">
-                          <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? 'Loading…' : 'Open'}</button>
+                          {!viewer && <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? 'Loading…' : 'Open'}</button>}
                           {isGAA && analysisTypeOf(g) !== 'video' && (
                             <button type="button" className="sg-btn sg-btn-sm sg-btn-soft" onClick={() => analyse(current.name, g)}>Analyse</button>
                           )}
-                          <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>
+                          {!viewer && <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>}
                         </span>
                       </div>
                     );
@@ -612,7 +623,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               <strong>{current.name}</strong>
               <span className="sg-muted">{datasetMeta(current)}</span>
             </div>
-            <button type="button" className="sg-icon-btn" onClick={openDatasetMenu} aria-label="Dataset options">⋯</button>
+            {!viewer && <button type="button" className="sg-icon-btn" onClick={openDatasetMenu} aria-label="Dataset options">⋯</button>}
           </div>
           {isGAA && <button type="button" className="sg-btn sg-btn-primary sg-btn-block" onClick={() => analyse(current.name)}><IconChart />Analyse this dataset</button>}
         </section>
@@ -638,8 +649,14 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                   <strong>{fixture}</strong>
                   <span className="sg-muted">{fmtDay(d)} · {shotsText(g)}</span>
                 </div>
-                <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? '…' : 'Open'}</button>
-                <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>
+                {viewer ? (
+                  isGAA && <button type="button" className="sg-btn sg-btn-sm sg-btn-soft" onClick={() => analyse(current.name, g)}>Analyse</button>
+                ) : (
+                  <>
+                    <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => handleLoadGame(g)} disabled={busy}>{busy ? '…' : 'Open'}</button>
+                    <button type="button" className="sg-icon-btn sg-icon-sm" onClick={() => openGameMenu(g)} aria-label={`More options for ${fixture}`}>⋯</button>
+                  </>
+                )}
               </div>
             );
           })}

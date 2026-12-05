@@ -191,9 +191,13 @@ export async function resolveSource({ userId, gameIds }) {
 }
 
 // Loads every game at the same time and flattens the shots (same fields as Player Data)
+// Club games use "ownerUid/gameId" ids, because a club's games can come from more than one analyst
 export async function loadShots(userId, gameIds) {
   const snaps = await Promise.all(
-    gameIds.map(id => getDoc(doc(firestore, `savedGames/${userId}/games`, id)))
+    gameIds.map(id => {
+      const [owner, docId] = String(id).includes('/') ? String(id).split('/') : [userId, id];
+      return getDoc(doc(firestore, `savedGames/${owner}/games`, docId));
+    })
   );
   const shots = [];
   snaps.forEach((snap, i) => {

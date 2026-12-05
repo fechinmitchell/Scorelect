@@ -1,10 +1,12 @@
 // src/SignIn.js
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
+import { PENDING_INVITE_KEY } from './components/ClubContext';
+import { getInvite } from './components/clubs';
 
 const SignIn = () => {
   const [mode, setMode] = useState('signin'); // 'signin' | 'reset'
@@ -13,8 +15,17 @@ const SignIn = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [invite, setInvite] = useState(null);
   const navigate = useNavigate();
   const auth = getAuth();
+
+  // Came from a club invite link? You're added to the club once you're signed in.
+  useEffect(() => {
+    let code = null;
+    try { code = localStorage.getItem(PENDING_INVITE_KEY); } catch { /* ignore */ }
+    if (!code) return;
+    getInvite(code).then((inv) => { if (inv && inv.active) setInvite(inv); }).catch(() => {});
+  }, []);
 
   const switchMode = (m) => { setMode(m); setError(''); setNotice(''); };
 
@@ -86,8 +97,8 @@ const SignIn = () => {
     <AuthShell>
       <form onSubmit={handleSignIn} className="au-form">
         <div className="au-head">
-          <h2>Sign in</h2>
-          <p>Welcome back. Sign in to see your games and analysis.</p>
+          <h2>{invite ? `Sign in to join ${invite.clubName}` : 'Sign in'}</h2>
+          <p>{invite ? 'You\'ll be added to the club as soon as you\'re signed in.' : 'Welcome back. Sign in to see your games and analysis.'}</p>
         </div>
         {error && <div className="au-alert is-error" role="alert">{error}</div>}
         <div className="au-field">

@@ -8,7 +8,7 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
-import { SavedGamesContext } from './components/SavedGamesContext';
+import { useAnalysisData, useClub, starKey } from './components/ClubContext';
 import { GameContext } from './GameContext';
 import { useCalibrationModel } from './components/Model2026';
 import {
@@ -88,6 +88,21 @@ function seasonSummary(games, calibrationModel) {
     .sort((a, b) => b.score - a.score)
     .slice(0, 5);
 
+  // Every player (any team), for starred players: season line and their latest match
+  const gameDate = {};
+  games.forEach((g, i) => { gameDate[gameIdOf(g, i)] = dateOf(g)?.getTime() || 0; });
+  const allPlayers = {};
+  groupStats(shots, (s) => starKey(s.team, s.playerName)).forEach((list, key) => {
+    const st = statsFor(list);
+    const byGame = groupStats(list, (s) => s.gameId);
+    const lastId = [...byGame.keys()].sort((a, b) => (gameDate[b] || 0) - (gameDate[a] || 0))[0];
+    const lastSt = lastId ? statsFor(byGame.get(lastId)) : null;
+    allPlayers[key] = {
+      name: list[0].playerName, team: list[0].team, line: scoreLine(st), score: st.score, diff: st.diff,
+      last: lastSt ? scoreLine(lastSt) : '—', lastShots: lastSt ? lastSt.totalShots : 0,
+    };
+  });
+
   return {
     myTeam,
     games: lines.length,
@@ -105,6 +120,7 @@ function seasonSummary(games, calibrationModel) {
     trend: lines.slice(0, 10).reverse().map((l) => ({ score: l.mine.score, x: l.mine.xScore })),
     recent: lines.slice(0, 5),
     players,
+    allPlayers,
   };
 }
 
@@ -157,7 +173,11 @@ const Skeleton = ({ h = 60 }) => <div className="hm-skeleton" style={{ height: h
 
 /* ============================== page ============================== */
 const DashboardHome = ({ selectedSport }) => {
-  const { datasets = {}, fetchFullGameData, loading } = useContext(SavedGamesContext);
+  // Your club's games when you're in a club, otherwise your own saved games
+  const { datasets = {}, fetchFullGameData, loading, sourceKey } = useAnalysisData();
+  const club = useClub();
+  const viewer = club.isViewer;                 // coaches and players only view
+  const canTag = !viewer && club.canEdit;
   const { setLoadedCoords } = useContext(GameContext);
   const { calibrationModel } = useCalibrationModel();
   const navigate = useNavigate();
@@ -193,7 +213,7 @@ const DashboardHome = ({ selectedSport }) => {
   }, [isGAA, season, latestGame, fetchFullGameData]);
 
   /* ----- season (whole dataset, in the background, kept for the session) ----- */
-  const seasonKey = season ? `home.season.${season.name}.${season.games.length}` : '';
+  const seasonKey = season ? `home.season.${sourceKey}.${season.name}.${season.games.length}` : '';
   const [seasonGames, setSeasonGames] = useState(null);
   const [cachedSummary, setCachedSummary] = useState(null);
   const [seasonStatus, setSeasonStatus] = useState('idle');
@@ -285,8 +305,8 @@ const DashboardHome = ({ selectedSport }) => {
       {!isPhone && (
         <>
           <div className="hm-spacer" />
-          {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse a dataset</button>}
-          <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>
+          {isGAA && <button type="button" className={canTag ? 'hm-btn' : 'hm-btn hm-btn-hero'} onClick={() => analyse(null)}>{viewer ? 'Open GAA Analysis' : 'Analyse a dataset'}</button>}
+          {canTag && <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
         </>
       )}
     </header>
@@ -294,10 +314,12 @@ const DashboardHome = ({ selectedSport }) => {
 
   const phoneActions = isPhone && (
     <>
-      <button type="button" className="hm-btn hm-btn-hero hm-btn-block" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>
+      {canTag && <button type="button" className="hm-btn hm-btn-hero hm-btn-block" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
       <div className="hm-two">
         {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse</button>}
-        <button type="button" className="hm-btn" onClick={() => navigate('/saved-games')}>Saved games</button>
+        {viewer
+          ? <button type="button" className="hm-btn" onClick={() => navigate('/player-data-gaa')}>Player Data</button>
+          : <button type="button" className="hm-btn" onClick={() => navigate('/saved-games')}>Saved games</button>}
       </div>
     </>
   );
@@ -308,6 +330,12 @@ const DashboardHome = ({ selectedSport }) => {
       <div className={pageClass}>
         {header}
         {phoneActions}
+        {viewer ? (
+          <section className="hm-card hm-start">
+            <h2>No matches yet</h2>
+            <p className="hm-muted">{club.activeClub?.name} hasn't saved any matches yet. They'll show here as soon as your analyst saves one.</p>
+          </section>
+        ) : (
         <section className="hm-card hm-start">
           <h2>Get started</h2>
           <ol>
@@ -317,6 +345,7 @@ const DashboardHome = ({ selectedSport }) => {
           </ol>
           {!isPhone && <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag your first match</button>}
         </section>
+        )}
       </div>
     );
   }
@@ -361,7 +390,7 @@ const DashboardHome = ({ selectedSport }) => {
             )}
             <div className="hm-actions">
               <button type="button" className="hm-btn hm-btn-primary" onClick={() => analyse(latestGame)}>{isPhone ? 'Analyse this match' : 'Analyse match'}</button>
-              {!isPhone && <button type="button" className="hm-btn hm-btn-outline" onClick={() => openOnPitch(latestGame)}>Open on pitch</button>}
+              {!isPhone && canTag && <button type="button" className="hm-btn hm-btn-outline" onClick={() => openOnPitch(latestGame)}>Open on pitch</button>}
             </div>
           </div>
           {!isPhone && <ShotMap shots={last.shots} width={210} height={255} />}
@@ -441,7 +470,7 @@ const DashboardHome = ({ selectedSport }) => {
             <strong>{fixtureName(r.gameName)}</strong>
             <span className={`hm-result ${tone}`}>{resultText}</span>
             <span className="hm-row-actions">
-              <button type="button" className="hm-btn hm-btn-outline hm-btn-sm" onClick={() => openOnPitch(game)}>Open</button>
+              {canTag && <button type="button" className="hm-btn hm-btn-outline hm-btn-sm" onClick={() => openOnPitch(game)}>Open</button>}
               <button type="button" className="hm-btn hm-btn-soft hm-btn-sm" onClick={() => analyse(game)}>Analyse</button>
             </span>
           </div>
@@ -470,13 +499,43 @@ const DashboardHome = ({ selectedSport }) => {
     </section>
   );
 
+  // Players you starred in Player Data (only in a club)
+  const starred = (club.stars || []).map((k) => summary?.allPlayers?.[k]).filter(Boolean);
+  const starsCard = club.activeClub && (club.stars || []).length > 0 && (
+    <section className="hm-card hm-list-card hm-stars" aria-label="Your starred players">
+      <div className="hm-card-top">
+        <h3>★ Your starred players</h3>
+        <button type="button" className="hm-link" onClick={() => navigate('/player-data-gaa')}>Edit</button>
+      </div>
+      {!summary ? [0, 1].map((i) => <Skeleton key={i} h={40} />) : starred.length ? starred.map((p) => (
+        <div key={`${p.team}|${p.name}`} className="hm-row hm-star-row">
+          <span className="hm-star-who"><strong>{p.name}</strong><small className="hm-muted">{p.team} · last match {p.last}</small></span>
+          <span className="hm-strong">{p.line}</span>
+          <DiffPill value={p.diff} />
+        </div>
+      )) : <p className="hm-muted hm-small">Your starred players aren't in {season?.name || 'this dataset'}.</p>}
+    </section>
+  );
+  const starHint = viewer && !(club.stars || []).length && (
+    <button type="button" className="hm-card hm-hint" onClick={() => navigate('/player-data-gaa')}>
+      <span aria-hidden="true">☆</span><span><strong>Follow players</strong><small>Star players in Player Data and their scores show here.</small></span>
+    </button>
+  );
+  const clubBanner = !club.activeClub && club.user && !club.loading && (
+    <button type="button" className="hm-card hm-hint" onClick={() => navigate('/club/new')}>
+      <span aria-hidden="true">+</span><span><strong>Share your analysis with your panel</strong><small>Set up your club and invite players and coaches. They join free.</small></span>
+    </button>
+  );
+
   return (
     <div className={pageClass}>
       {header}
       {phoneActions}
+      {clubBanner}
       {isPhone ? (
         <>
           {lastCard}
+          {starsCard || starHint}
           {seasonCard}
           {scorersCard}
           {recentCard}
@@ -484,6 +543,7 @@ const DashboardHome = ({ selectedSport }) => {
       ) : (
         <>
           <div className="hm-grid">{lastCard}{seasonCard}</div>
+          {(starsCard || starHint) && <div className="hm-grid is-single">{starsCard || starHint}</div>}
           <div className="hm-grid">{recentCard}{scorersCard}</div>
         </>
       )}

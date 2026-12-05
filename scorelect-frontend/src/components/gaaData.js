@@ -182,8 +182,10 @@ export function ownerOf(...objs) {
 // One game: your own saved games first, then the owner's saved games (shared datasets),
 // then whatever came with the dataset list
 export async function loadOneGame(g, ds, fetchFullGameData) {
-  const id = g.gameId || g.gameName;
+  const id = g.docId || g.gameId || g.gameName;
   let lastError = null;
+  // Club games already carry their shots
+  if (!fetchFullGameData && hasShots(g)) return g;
   if (fetchFullGameData) {
     try {
       const full = await fetchFullGameData(id);

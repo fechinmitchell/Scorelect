@@ -1,13 +1,14 @@
 // src/SignUp.js
-// Pick a plan (Free or Pro), then one form. Pro goes on to Stripe after the account is made.
-import React, { useState } from 'react';
+// Pick Free (just you) or Club (set up your club next), then one form.
+// Opened from a club invite link: no plan choice, you join that club for free.
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAuth, createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
 import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
-
-const STRIPE_PRO_URL = 'https://buy.stripe.com/9AQcQEbrCdMJ5567ss';
+import { PENDING_INVITE_KEY } from './components/ClubContext';
+import { CLUB_PRICE_EUR, FREE_LIMITS, getInvite } from './components/clubs';
 
 const PLANS = [
   {
@@ -15,14 +16,14 @@ const PLANS = [
     name: 'Free',
     price: '€0',
     per: '',
-    points: ['Tag matches on the pitch', 'GAA Analysis and Player Data', 'Save your games'],
+    points: ['Tag and analyse your matches', `Save ${FREE_LIMITS.games} games`, `${FREE_LIMITS.downloads} download`],
   },
   {
-    id: 'pro',
-    name: 'Pro',
-    price: '€5',
-    per: '/ month ($5.50)',
-    points: ['Unlimited data downloads', 'Unlimited saved games', 'Priority support', 'No ads'],
+    id: 'club',
+    name: 'Club',
+    price: `€${CLUB_PRICE_EUR}`,
+    per: '/ year',
+    points: ['For a club or county team', 'Players and coaches join free', 'Unlimited games and downloads'],
   },
 ];
 
@@ -35,8 +36,17 @@ const SignUp = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [invite, setInvite] = useState(null);
   const navigate = useNavigate();
   const auth = getAuth();
+
+  // Came from a club invite link?
+  useEffect(() => {
+    let code = null;
+    try { code = localStorage.getItem(PENDING_INVITE_KEY); } catch { /* ignore */ }
+    if (!code) return;
+    getInvite(code).then((inv) => { if (inv && inv.active) setInvite(inv); }).catch(() => {});
+  }, []);
 
   const tooShort = password.length > 0 && password.length < 6;
   const mismatch = confirmPassword.length > 0 && password !== confirmPassword;
@@ -54,19 +64,21 @@ const SignUp = () => {
       if (name) {
         try { await updateProfile(user, { displayName: name }); } catch (nameErr) { console.warn(nameErr); }
       }
-      // Same record as before: role stays 'paid' for the database rules,
-      // subscriptionType says what the user actually has
+      // Same record as before: role stays 'paid' for the database rules.
+      // Paying is now per club (on the club's record), so every person starts as 'free'.
       await setDoc(doc(firestore, 'users', user.uid), {
         email: user.email,
         fullName: name,
         role: 'paid',
-        subscriptionType: plan === 'pro' ? 'pending_pro' : 'free',
+        subscriptionType: 'free',
         createdAt: new Date().toISOString(),
-      });
+      }, { merge: true });
 
-      if (plan === 'pro') {
-        setNotice('Account created. Taking you to payment…');
-        setTimeout(() => { window.location.href = STRIPE_PRO_URL; }, 1200);
+      if (invite) {
+        setNotice(`Account created. Adding you to ${invite.clubName}…`);
+        navigate('/');                // the club app joins you to the club from the saved invite
+      } else if (plan === 'club') {
+        navigate('/club/new');
       } else {
         navigate('/');
       }
@@ -81,10 +93,11 @@ const SignUp = () => {
     <AuthShell>
       <form onSubmit={handleSubmit} className="au-form">
         <div className="au-head">
-          <h2>Create your account</h2>
-          <p>Start with Free and upgrade any time.</p>
+          <h2>{invite ? `Join ${invite.clubName}` : 'Create your account'}</h2>
+          <p>{invite ? 'Make a free account and you\'re straight in. Only the club\'s analyst pays.' : 'Start with Free and upgrade any time.'}</p>
         </div>
 
+        {!invite && (
         <fieldset className="au-plans">
           <legend>Choose a plan</legend>
           {PLANS.map((p) => (
@@ -98,6 +111,7 @@ const SignUp = () => {
             </label>
           ))}
         </fieldset>
+        )}
 
         {error && <div className="au-alert is-error" role="alert">{error}</div>}
         {notice && <div className="au-alert is-ok" role="status">{notice}</div>}
@@ -130,9 +144,9 @@ const SignUp = () => {
         />
 
         <button type="submit" className="au-btn au-btn-primary" disabled={loading}>
-          {loading ? 'Creating account…' : plan === 'pro' ? 'Create account and pay €5/month' : 'Create free account'}
+          {loading ? 'Creating account…' : invite ? `Create account and join ${invite.clubName}` : plan === 'club' ? 'Create account, then set up my club' : 'Create free account'}
         </button>
-        {plan === 'pro' && <p className="au-fine">You'll go to Stripe to pay securely.</p>}
+        {!invite && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
 
         <div className="au-switch">
           <span>Already have an account?</span>

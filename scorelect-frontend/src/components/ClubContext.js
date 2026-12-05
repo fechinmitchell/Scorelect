@@ -1,0 +1,163 @@
+// src/components/ClubContext.js
+// Which club you're in, your role there, whether you're a Scorelect admin,
+// and the club's games (shared by Home, GAA Analysis, Saved Games and Player Data).
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { getAuth, onAuthStateChanged } from 'firebase/auth';
+import Swal from 'sweetalert2';
+import { SavedGamesContext } from './SavedGamesContext';
+import {
+  ADMIN_EMAILS, EDIT_ROLES, clubStatus, getMyClubs, joinWithCode, loadClubDatasets,
+  setActiveClub, setStars as saveStars, touchMember,
+} from './clubs';
+
+export const PENDING_INVITE_KEY = 'scorelect.pendingInvite';
+const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
+
+const ClubContext = createContext(null);
+
+export function ClubProvider({ children }) {
+  const [user, setUser] = useState(() => getAuth().currentUser);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [clubs, setClubs] = useState([]);
+  const [activeClubId, setActiveClubId] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [clubDatasets, setClubDatasets] = useState({});
+  const [clubDataLoading, setClubDataLoading] = useState(false);
+  const [dataVersion, setDataVersion] = useState(0);
+  const touched = useRef({});
+
+  useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
+
+  const refresh = useCallback(async () => {
+    if (!user) { setClubs([]); setActiveClubId(null); setLoading(false); return; }
+    setLoading(true);
+    try {
+      const res = await getMyClubs(user);
+      setClubs(res.clubs);
+      setActiveClubId(res.activeClubId);
+    } catch (e) {
+      console.warn('[ClubContext] could not load clubs', e);
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  // Admin: custom claim from the server, or (until that exists) the admin email list
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) { setIsAdmin(false); return undefined; }
+    user.getIdTokenResult()
+      .then((t) => { if (!cancelled) setIsAdmin(!!t.claims.admin || ADMIN_EMAILS.includes(user.email)); })
+      .catch(() => { if (!cancelled) setIsAdmin(ADMIN_EMAILS.includes(user.email)); });
+    return () => { cancelled = true; };
+  }, [user]);
+
+  // Join a club from an invite link opened before signing in / signing up
+  useEffect(() => {
+    if (!user) return;
+    let code = null;
+    try { code = localStorage.getItem(PENDING_INVITE_KEY); } catch { /* ignore */ }
+    if (!code) { refresh(); return; }
+    (async () => {
+      try {
+        const res = await joinWithCode(user, code);
+        Swal.fire({ toast: true, position: 'top', timer: 3500, showConfirmButton: false, icon: 'success', title: res.already ? `You're already in ${res.clubName}` : `You've joined ${res.clubName}`, ...SWAL });
+      } catch (e) {
+        Swal.fire({ title: 'Couldn\'t join the club', text: e.message, icon: 'error', ...SWAL });
+      } finally {
+        try { localStorage.removeItem(PENDING_INVITE_KEY); } catch { /* ignore */ }
+        refresh();
+      }
+    })();
+  }, [user, refresh]);
+
+  const activeClub = clubs.find((c) => c.id === activeClubId) || null;
+  const role = activeClub?.myRole || null;
+  const status = clubStatus(activeClub);
+
+  // Remember when people were last in the app (once per session per club)
+  useEffect(() => {
+    if (!user || !activeClub || touched.current[activeClub.id]) return;
+    touched.current[activeClub.id] = true;
+    touchMember(activeClub.id, user);
+  }, [user, activeClub]);
+
+  // The club's games
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeClub) { setClubDatasets({}); return undefined; }
+    setClubDataLoading(true);
+    loadClubDatasets(activeClub)
+      .then((d) => { if (!cancelled) setClubDatasets(d); })
+      .catch((e) => { console.warn('[ClubContext] club data', e); if (!cancelled) setClubDatasets({}); })
+      .finally(() => { if (!cancelled) setClubDataLoading(false); });
+    return () => { cancelled = true; };
+    // reload when the club, its analysts or the "reload" counter change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeClub?.id, (activeClub?.analystUids || []).join(','), dataVersion]);
+
+  const switchClub = useCallback(async (clubId) => {
+    setActiveClubId(clubId);
+    if (user) { try { await setActiveClub(user, clubId); } catch (e) { console.warn(e); } }
+  }, [user]);
+
+  const updateStars = useCallback(async (stars) => {
+    if (!user || !activeClub) return;
+    setClubs((list) => list.map((c) => (c.id === activeClub.id ? { ...c, myMember: { ...c.myMember, stars } } : c)));
+    try { await saveStars(activeClub.id, user.uid, stars); } catch (e) { console.warn('[ClubContext] stars', e); }
+  }, [user, activeClub]);
+
+  const value = useMemo(() => ({
+    user,
+    isAdmin,
+    clubs,
+    activeClub,
+    role,
+    status,
+    loading,
+    canEdit: !activeClub || (EDIT_ROLES.includes(role) && status.active),
+    isViewer: !!activeClub && !EDIT_ROLES.includes(role),
+    stars: activeClub?.myMember?.stars || [],
+    clubDatasets,
+    clubDataLoading,
+    refresh,
+    reloadClubData: () => setDataVersion((v) => v + 1),
+    switchClub,
+    updateStars,
+  }), [user, isAdmin, clubs, activeClub, role, status, loading, clubDatasets, clubDataLoading, refresh, switchClub, updateStars]);
+
+  return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
+}
+
+export function useClub() {
+  return useContext(ClubContext) || {
+    user: null, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
+    loading: false, canEdit: true, isViewer: false, stars: [], clubDatasets: {}, clubDataLoading: false,
+    refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},
+  };
+}
+
+// Datasets for Home, GAA Analysis and Saved Games:
+// the active club's games, or your own saved games if you're not in a club.
+export function useAnalysisData() {
+  const saved = useContext(SavedGamesContext) || {};
+  const club = useClub();
+  if (club.activeClub) {
+    return {
+      datasets: club.clubDatasets,
+      loading: club.loading || club.clubDataLoading,
+      fetchFullGameData: null,          // club games already carry their shots
+      sourceKey: `club:${club.activeClub.id}`,
+      fromClub: true,
+    };
+  }
+  return {
+    datasets: saved.datasets || {},
+    loading: !!saved.loading || club.loading,
+    fetchFullGameData: saved.fetchFullGameData,
+    sourceKey: 'own',
+    fromClub: false,
+  };
+}
+
+export const starKey = (team, player) => `${team}|${player}`;

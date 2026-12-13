@@ -4,7 +4,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import Swal from 'sweetalert2';
+import { doc, getDoc } from 'firebase/firestore';
+import { firestore } from '../firebase';
 import { SavedGamesContext } from './SavedGamesContext';
+import { settingsFor, saveScoutingSettings, classifyGame } from './scouting';
 import {
   ADMIN_EMAILS, EDIT_ROLES, clubStatus, getMyClubs, joinWithCode, loadClubDatasets,
   setActiveClub, setStars as saveStars, touchMember,
@@ -25,6 +28,7 @@ export function ClubProvider({ children }) {
   const [clubDataLoading, setClubDataLoading] = useState(false);
   const [dataVersion, setDataVersion] = useState(0);
   const touched = useRef({});
+  const [ownScouting, setOwnScouting] = useState(null); // users/{uid}.scouting when not in a club
 
   useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
 
@@ -96,6 +100,43 @@ export function ClubProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClub?.id, (activeClub?.analystUids || []).join(','), dataVersion]);
 
+  // Your own scouting settings (used when you're not in a club)
+  useEffect(() => {
+    let cancelled = false;
+    if (!user) { setOwnScouting(null); return undefined; }
+    getDoc(doc(firestore, 'users', user.uid))
+      .then((snap) => { if (!cancelled) setOwnScouting(snap.exists() ? snap.data().scouting || null : null); })
+      .catch(() => { if (!cancelled) setOwnScouting(null); });
+    return () => { cancelled = true; };
+  }, [user]);
+
+  const scouting = useMemo(
+    () => settingsFor(activeClub ? activeClub.scouting : ownScouting, activeClub),
+    [activeClub, ownScouting],
+  );
+
+  const saveScouting = useCallback(async (next) => {
+    const merged = { ...scouting, ...next };
+    if (activeClub) {
+      setClubs((list) => list.map((c) => (c.id === activeClub.id ? { ...c, scouting: merged } : c)));
+      await saveScoutingSettings({ clubId: activeClub.id }, merged);
+    } else {
+      setOwnScouting(merged);
+      await saveScoutingSettings({ uid: user?.uid }, merged);
+    }
+  }, [scouting, activeClub, user]);
+
+  // Players only see scouting games when the club allows it
+  const visibleClubDatasets = useMemo(() => {
+    if (!activeClub || role !== 'player' || scouting.playersSee) return clubDatasets;
+    const out = {};
+    Object.entries(clubDatasets).forEach(([name, info]) => {
+      const games = (info.games || []).filter((g) => classifyGame(g, scouting) === 'ours');
+      if (games.length) out[name] = { ...info, games };
+    });
+    return out;
+  }, [activeClub, role, scouting, clubDatasets]);
+
   const switchClub = useCallback(async (clubId) => {
     setActiveClubId(clubId);
     if (user) { try { await setActiveClub(user, clubId); } catch (e) { console.warn(e); } }
@@ -118,13 +159,16 @@ export function ClubProvider({ children }) {
     canEdit: !activeClub || (EDIT_ROLES.includes(role) && status.active),
     isViewer: !!activeClub && !EDIT_ROLES.includes(role),
     stars: activeClub?.myMember?.stars || [],
-    clubDatasets,
+    clubDatasets: visibleClubDatasets,
     clubDataLoading,
+    scouting,
+    saveScouting,
+    canSeeScouting: !activeClub || role !== 'player' || scouting.playersSee,
     refresh,
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, isAdmin, clubs, activeClub, role, status, loading, clubDatasets, clubDataLoading, refresh, switchClub, updateStars]);
+  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, refresh, switchClub, updateStars]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
@@ -133,6 +177,7 @@ export function useClub() {
   return useContext(ClubContext) || {
     user: null, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
     loading: false, canEdit: true, isViewer: false, stars: [], clubDatasets: {}, clubDataLoading: false,
+    scouting: settingsFor(null, null), saveScouting: async () => {}, canSeeScouting: true,
     refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},
   };
 }

@@ -11,6 +11,8 @@ import {
   setMemberTeam, toDate, updateClubDetails,
 } from './components/clubs';
 import useIsPhone from './components/useIsPhone';
+import TeamNames, { teamsFromGames } from './components/TeamNames';
+import { classifyGame } from './components/scouting';
 import './Club.css';
 
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
@@ -32,7 +34,10 @@ const monthYear = (v) => { const d = toDate(v); return d ? d.toLocaleDateString(
 export default function ClubPage() {
   const navigate = useNavigate();
   const isPhone = useIsPhone();
-  const { user, activeClub: club, role, status, loading, refresh } = useClub();
+  const { user, activeClub: club, role, status, loading, refresh, clubDatasets, scouting, saveScouting } = useClub();
+  const clubGames = useMemo(() => Object.values(clubDatasets || {}).flatMap((d) => d.games || []), [clubDatasets]);
+  const teamNameRows = useMemo(() => teamsFromGames(clubGames), [clubGames]);
+  const scoutCount = useMemo(() => clubGames.filter((g) => classifyGame(g, scouting) === 'scouting').length, [clubGames, scouting]);
   const [tab, setTab] = useState('members');
   const [members, setMembers] = useState([]);
   const [membersLoading, setMembersLoading] = useState(false);
@@ -351,6 +356,17 @@ export default function ClubPage() {
         <div className="cl-col-main">
           {tab === 'members' && (canInvite ? membersCard : viewerCard)}
           {tab === 'teams' && teamsCard}
+          {tab === 'teams' && (
+            <TeamNames
+              teams={teamNameRows}
+              settings={scouting}
+              canEdit={role === 'owner' || role === 'analyst'}
+              onSave={saveScouting}
+              showPlayersToggle
+              ourCount={clubGames.length - scoutCount}
+              scoutCount={scoutCount}
+            />
+          )}
           {tab === 'plan' && planCard}
           {tab === 'plan' && historyCard}
         </div>

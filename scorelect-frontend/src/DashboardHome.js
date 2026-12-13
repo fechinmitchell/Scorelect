@@ -9,6 +9,7 @@ import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { useAnalysisData, useClub, starKey } from './components/ClubContext';
+import { classifyGame, isOurTeam } from './components/scouting';
 import { GameContext } from './GameContext';
 import { useCalibrationModel } from './components/Model2026';
 import {
@@ -51,10 +52,12 @@ const accuracyOf = (lines) => {
 };
 
 // Everything the season card needs, small enough to keep in sessionStorage
-function seasonSummary(games, calibrationModel) {
+function seasonSummary(games, calibrationModel, scouting) {
   const shots = normaliseGames(games, calibrationModel);
   const byTeam = groupStats(shots, (s) => s.team);
-  const myTeam = [...byTeam.entries()].sort((a, b) => b[1].length - a[1].length)[0]?.[0] || '';
+  // Your team: one of your team names if set, else the team with the most shots
+  const myTeam = [...byTeam.entries()]
+    .sort((a, b) => (isOurTeam(b[0], scouting) - isOurTeam(a[0], scouting)) || (b[1].length - a[1].length))[0]?.[0] || '';
   const myShots = byTeam.get(myTeam) || [];
   const totals = statsFor(myShots);
 
@@ -176,6 +179,7 @@ const DashboardHome = ({ selectedSport }) => {
   // Your club's games when you're in a club, otherwise your own saved games
   const { datasets = {}, fetchFullGameData, loading, sourceKey } = useAnalysisData();
   const club = useClub();
+  const { scouting } = club;
   const viewer = club.isViewer;                 // coaches and players only view
   const canTag = !viewer && club.canEdit;
   const { setLoadedCoords } = useContext(GameContext);
@@ -189,10 +193,12 @@ const DashboardHome = ({ selectedSport }) => {
     .map(([name, info]) => ({
       name,
       info,
-      games: (info?.games || []).filter((g) => g.sport === 'GAA' && (g.analysisType || 'pitch') !== 'video'),
+      // only your own games count for the season; scouting games are on the Opposition page
+      games: (info?.games || []).filter((g) => g.sport === 'GAA' && (g.analysisType || 'pitch') !== 'video'
+        && classifyGame(g, scouting) === 'ours'),
     }))
     .filter((d) => d.games.length)
-    .sort((a, b) => b.games.length - a.games.length), [datasets]);
+    .sort((a, b) => b.games.length - a.games.length), [datasets, scouting]);
 
   const [seasonName, setSeasonName] = useState(() => {
     try { return localStorage.getItem(LAST_DATASET_KEY) || ''; } catch { return ''; }
@@ -213,7 +219,7 @@ const DashboardHome = ({ selectedSport }) => {
   }, [isGAA, season, latestGame, fetchFullGameData]);
 
   /* ----- season (whole dataset, in the background, kept for the session) ----- */
-  const seasonKey = season ? `home.season.${sourceKey}.${season.name}.${season.games.length}` : '';
+  const seasonKey = season ? `home.season.${sourceKey}.${season.name}.${season.games.length}.${scouting.ourNames.join('|')}` : '';
   const [seasonGames, setSeasonGames] = useState(null);
   const [cachedSummary, setCachedSummary] = useState(null);
   const [seasonStatus, setSeasonStatus] = useState('idle');
@@ -237,8 +243,8 @@ const DashboardHome = ({ selectedSport }) => {
   }, [isGAA, season, seasonKey, fetchFullGameData]);
 
   const summary = useMemo(
-    () => (seasonGames ? seasonSummary(seasonGames, calibrationModel) : cachedSummary),
-    [seasonGames, calibrationModel, cachedSummary]
+    () => (seasonGames ? seasonSummary(seasonGames, calibrationModel, scouting) : cachedSummary),
+    [seasonGames, calibrationModel, cachedSummary, scouting]
   );
 
   // Keep it for the session (only once the scoring model has loaded)

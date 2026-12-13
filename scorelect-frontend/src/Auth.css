@@ -36,7 +36,7 @@
 .au-hero ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
 .au-hero li { position: relative; padding-left: 30px; font-size: 16px; color: #e4e4ea; line-height: 1.4; }
 .au-hero li::before {
-  content: '✓'; position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%;
+  content: '\2713'; position: absolute; left: 0; top: 0; width: 20px; height: 20px; border-radius: 50%;
   background: rgba(63, 208, 106, 0.2); color: #3fd06a; font-size: 12px; font-weight: 800;
   display: flex; align-items: center; justify-content: center;
 }
@@ -103,7 +103,7 @@
 .au-price small { font-size: 11px; font-weight: 500; color: var(--au-muted); margin-left: 3px; }
 .au-plan ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 .au-plan li { font-size: 12px; color: #c4c4cc; padding-left: 16px; position: relative; line-height: 1.4; }
-.au-plan li::before { content: '✓'; position: absolute; left: 0; color: #3fd06a; font-weight: 800; }
+.au-plan li::before { content: '\2713'; position: absolute; left: 0; color: #3fd06a; font-weight: 800; }
 
 /* ============================== phone ============================== */
 .au-page.is-phone { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }

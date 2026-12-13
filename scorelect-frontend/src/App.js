@@ -68,7 +68,8 @@ import { ClubProvider } from './components/ClubContext';
 import ClubSetup from './ClubSetup';
 import ClubPage from './ClubPage';
 import JoinClub from './JoinClub';
-import AdminClubs from './AdminClub';
+import AdminClubs from './AdminClubs';
+import Opposition from './Opposition';
 
 /* AI-powered dashboard (layout + nested routes) */
 import AIGAADashboard from './AIDashboard/AIGAADashboard';
@@ -265,6 +266,7 @@ const App = () => {
                   <Route path="/club/new" element={authLoading ? <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}><p>Loading...</p></div> : (user ? <ClubSetup /> : <Navigate replace to="/signin" />)} />
                   <Route path="/join/:code" element={<JoinClub />} />
                   <Route path="/admin" element={<AdminClubs />} />
+                  <Route path="/opposition" element={<Opposition />} />
 
                   {/* Admin-only routes - Protected */}
                   <Route path="/admin-login" element={<AdminLogin />} />

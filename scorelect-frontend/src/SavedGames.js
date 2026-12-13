@@ -4,6 +4,7 @@
 // - Open = load onto the pitch, Analyse = open in GAA Analysis (whole dataset or one game)
 // - shared datasets can only be analysed or downloaded
 // - deleting a whole dataset needs the dataset name typed in
+// - rename a game, or join games (e.g. two halves) into one with the ends lined up
 import React, { useEffect, useMemo, useState, useContext } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAuth } from 'firebase/auth';
@@ -15,7 +16,9 @@ import { SavedGamesContext } from './components/SavedGamesContext';
 import { SportsDataHubContext } from './components/SportsDataHubContext';
 import { useCalibrationModel } from './components/Model2026';
 import { useClub, useAnalysisData } from './components/ClubContext';
-import { normaliseGames, statsFor, groupStats, scoreLine, madeOf, fixtureName, toPitchCoords } from './components/gaaData';
+import { normaliseGames, statsFor, groupStats, scoreLine, madeOf, fixtureName, toPitchCoords, parseGameName } from './components/gaaData';
+import { renameGame, joinGames, alignParts, orderParts, suggestJoinedName, stripHalf } from './components/gameTools';
+import { classifyGame, gameKeyOf, isOurTeam } from './components/scouting';
 import useIsPhone from './components/useIsPhone';
 import PublishDataset from './PublishDataset';
 import UpdateDataset from './UpdateDataset';
@@ -70,6 +73,39 @@ function dateRange(games) {
   return ds.length === 1 ? fmtFull(ds[0]) : `${f(ds[0])} – ${f(ds[ds.length - 1])} ${y}`;
 }
 
+/* ============================== join preview pitch ============================== */
+const TEAM_COLOURS = ['#a78bfa', '#fbbf24', '#38bdf8', '#f472b6'];
+function MiniPitch({ shots, teams, video = false }) {
+  const W = video ? 100 : 145;
+  const H = video ? 100 : 88;
+  const colour = (team) => {
+    const i = teams.findIndex((t) => t.name === (team || 'Unknown'));
+    return i >= 0 && i < TEAM_COLOURS.length ? TEAM_COLOURS[i] : '#8b8b99';
+  };
+  return (
+    <svg className="sg-mini-pitch" viewBox={`-2 -2 ${W + 4} ${H + 4}`} role="img" aria-label="Where the joined shots will show">
+      <rect x="0" y="0" width={W} height={H} rx="2" className="sg-mp-grass" />
+      <line x1={W / 2} y1="0" x2={W / 2} y2={H} className="sg-mp-line" />
+      {!video && [13, 20, 45, 100, 125, 132].map((x) => <line key={x} x1={x} y1="0" x2={x} y2={H} className="sg-mp-line is-faint" />)}
+      {!video && <path d={`M 20 ${H / 2 - 40} A 40 40 0 0 1 20 ${H / 2 + 40}`} className="sg-mp-arc" />}
+      {!video && <path d={`M 125 ${H / 2 - 40} A 40 40 0 0 0 125 ${H / 2 + 40}`} className="sg-mp-arc" />}
+      {shots.map((s, i) => {
+        const x = Number(s.x);
+        const y = Number(s.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+        // pitch games save y with 0 at the bottom
+        const sy = video ? y : H - y;
+        return <circle key={i} cx={x} cy={sy} r={video ? 1.4 : 1.6} fill={colour(s.team)} className={s.half > 1 ? 'is-second' : ''} />;
+      })}
+    </svg>
+  );
+}
+MiniPitch.propTypes = {
+  shots: PropTypes.arrayOf(PropTypes.object).isRequired,
+  teams: PropTypes.arrayOf(PropTypes.object).isRequired,
+  video: PropTypes.bool,
+};
+
 /* ============================== icons ============================== */
 const IconSearch = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
@@ -88,6 +124,10 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
   // Coaches and players see their club's games, read-only
   const club = useClub();
   const viewer = club.isViewer;
+  const { scouting } = club;
+  const scoutingOn = scouting.ourNames.length > 0;
+  const typeOf = (g) => classifyGame(g, scouting);
+  const [typeFilter, setTypeFilter] = useState('all'); // all | ours | scouting
   const clubData = useAnalysisData();
   const datasets = useMemo(() => (viewer ? clubData.datasets : saved.datasets) || {}, [viewer, clubData.datasets, saved.datasets]);
   const loading = viewer ? clubData.loading : saved.loading;
@@ -120,6 +160,16 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameText, setRenameText] = useState('');
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [joinIds, setJoinIds] = useState([]);   // ids of the games picked, in order
+  const [joinName, setJoinName] = useState('');
+  const [joinNameTouched, setJoinNameTouched] = useState(false);
+  const [joinRemove, setJoinRemove] = useState(true);
+  const [joinPreview, setJoinPreview] = useState({ status: 'idle' });
+  const [working, setWorking] = useState(false);
 
   /* ----- datasets for this sport ----- */
   const sportDatasets = useMemo(() => {
@@ -154,6 +204,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
     if (!current) return [];
     const q = search.trim().toLowerCase();
     const rows = current.games
+      .filter((g) => typeFilter === 'all' || !scoutingOn || classifyGame(g, scouting) === typeFilter)
       .map((g) => ({ g, d: dateOf(g), fixture: fixtureName(g.gameName) }))
       .filter(({ g, d, fixture }) => !q
         || String(g.gameName || '').toLowerCase().includes(q)
@@ -173,7 +224,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
       out[out.length - 1].rows.push(r);
     });
     return out;
-  }, [current, search, sort]);
+  }, [current, search, sort, typeFilter, scoutingOn, scouting]);
 
   /* ----- score summary in the game sheet ----- */
   const [sheetGame, setSheetGame] = useState({ status: 'idle', game: null });
@@ -353,6 +404,127 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
     }
   };
 
+  /* ----- ours / scouting ----- */
+  const setGameType = async (game, type) => {
+    const key = gameKeyOf(game);
+    const auto = classifyGame(game, { ...scouting, gameTypes: {} });
+    const gameTypes = { ...scouting.gameTypes };
+    if (type === auto) delete gameTypes[key]; else gameTypes[key] = type;
+    try {
+      await club.saveScouting({ gameTypes });
+      toast(type === 'scouting' ? 'Marked as scouting' : 'Marked as one of yours');
+    } catch (error) {
+      Swal.fire({ title: 'Couldn’t save', text: error.message || 'Please try again.', icon: 'error', ...SWAL });
+    }
+  };
+  const otherTeamOf = (game) => {
+    const teams = parseGameName(game.gameName).teams || [];
+    return teams.find((t) => !isOurTeam(t, scouting)) || teams[0] || '';
+  };
+  const openOpposition = (game) => {
+    setGameMenu(null);
+    navigate('/opposition', { state: { team: otherTeamOf(game), gameName: game.gameName } });
+  };
+
+  /* ----- rename ----- */
+  const startRename = () => { setRenameText(gameMenu?.gameName || ''); setRenameOpen(true); setShowMove(false); };
+  const handleRename = async () => {
+    if (!gameMenu || working) return;
+    const name = renameText.trim();
+    if (!name || name === gameMenu.gameName) { setRenameOpen(false); return; }
+    setWorking(true);
+    try {
+      await renameGame(uid, gameMenu, name);
+      clearGameCache();
+      setRenameOpen(false);
+      setGameMenu(null);
+      toast(`Renamed to ${name}`);
+      fetchSavedGames();
+    } catch (error) {
+      console.error('Error renaming game:', error);
+      Swal.fire({ title: 'Couldn’t rename', text: error.message || 'Failed to rename the game.', icon: 'error', ...SWAL });
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  /* ----- join ----- */
+  const startJoin = (game) => {
+    setGameMenu(null);
+    setJoinIds(game ? [gameIdOf(game)] : []);
+    setJoinName('');
+    setJoinNameTouched(false);
+    setJoinRemove(true);
+    setJoinOpen(true);
+  };
+  const toggleJoin = (id) => setJoinIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+
+  const joinGamesPicked = useMemo(() => {
+    if (!current) return [];
+    const picked = joinIds.map((id) => current.games.find((g) => gameIdOf(g) === id)).filter(Boolean);
+    return orderParts(picked);
+  }, [joinIds, current]);
+  const [joinOrderFlipped, setJoinOrderFlipped] = useState(false);
+  const joinOrdered = useMemo(
+    () => (joinOrderFlipped ? [...joinGamesPicked].reverse() : joinGamesPicked),
+    [joinGamesPicked, joinOrderFlipped],
+  );
+  useEffect(() => { setJoinOrderFlipped(false); }, [joinIds]);
+
+  // suggest a name from the picked games until the user types their own
+  useEffect(() => {
+    if (!joinOpen || joinNameTouched) return;
+    setJoinName(joinGamesPicked.length ? suggestJoinedName(joinGamesPicked.map((g) => g.gameName)) : '');
+  }, [joinOpen, joinNameTouched, joinGamesPicked]);
+
+  // games in this dataset, the likely other half first
+  const joinCandidates = useMemo(() => {
+    if (!current || !joinOpen) return [];
+    const anchor = joinGamesPicked[0];
+    const base = anchor ? stripHalf(anchor.gameName).toLowerCase() : '';
+    const day = anchor && dateOf(anchor) ? dateOf(anchor).toDateString() : '';
+    return current.games
+      .map((g) => {
+        const sameBase = !!base && stripHalf(g.gameName).toLowerCase() === base;
+        const sameDay = !!day && !!dateOf(g) && dateOf(g).toDateString() === day;
+        return { g, likely: anchor && gameIdOf(g) !== gameIdOf(anchor) && (sameBase || sameDay) };
+      })
+      .sort((a, b) => (b.likely - a.likely) || ((dateOf(b.g) || 0) - (dateOf(a.g) || 0)));
+  }, [current, joinOpen, joinGamesPicked]);
+
+  // load the picked games and line them up for the preview
+  useEffect(() => {
+    if (!joinOpen || joinOrdered.length < 2) { setJoinPreview({ status: 'idle' }); return undefined; }
+    let cancelled = false;
+    setJoinPreview({ status: 'loading' });
+    Promise.all(joinOrdered.map((g) => Promise.resolve(fetchFullGameData(gameIdOf(g))).then((full) => ({ ...g, ...full, gameName: g.gameName }))))
+      .then((parts) => {
+        if (cancelled) return;
+        const types = new Set(parts.map((p) => analysisTypeOf(p)));
+        if (types.size > 1) { setJoinPreview({ status: 'error', message: 'A video game and a pitch game can’t be joined.' }); return; }
+        setJoinPreview({ status: 'ready', video: types.has('video'), ...alignParts(parts) });
+      })
+      .catch((e) => { if (!cancelled) setJoinPreview({ status: 'error', message: e.message || 'Couldn’t load the games.' }); });
+    return () => { cancelled = true; };
+  }, [joinOpen, joinOrdered, fetchFullGameData]);
+
+  const handleJoin = async () => {
+    if (working || joinOrdered.length < 2 || !joinName.trim()) return;
+    setWorking(true);
+    try {
+      const res = await joinGames(uid, joinOrdered, { name: joinName, datasetName: current?.name, removeOriginals: joinRemove });
+      clearGameCache();
+      setJoinOpen(false);
+      toast(`Joined into ${res.name} (${res.shots} shots)`);
+      fetchSavedGames();
+    } catch (error) {
+      console.error('Error joining games:', error);
+      Swal.fire({ title: 'Couldn’t join the games', text: error.message || 'Failed to join the games.', icon: 'error', ...SWAL });
+    } finally {
+      setWorking(false);
+    }
+  };
+
   const handleDownloadDataset = async (datasetName) => {
     try {
       Swal.fire({ title: 'Preparing download…', allowOutsideClick: false, ...SWAL, didOpen: () => Swal.showLoading() });
@@ -426,7 +598,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
     if (fetchPublishedDatasets) fetchPublishedDatasets();
   };
 
-  const openGameMenu = (game) => { setShowMove(false); setGameMenu(game); };
+  const openGameMenu = (game) => { setShowMove(false); setRenameOpen(false); setGameMenu(game); };
   const openDatasetMenu = () => { setDeleteOpen(false); setDeleteText(''); setDatasetMenuOpen(true); };
 
   /* ============================== states ============================== */
@@ -499,6 +671,20 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
 
   const noMatches = groups.every((g) => !g.rows.length);
 
+  const typeCounts = current ? current.games.reduce((n, g) => { n[typeOf(g)] += 1; return n; }, { ours: 0, scouting: 0 }) : { ours: 0, scouting: 0 };
+  const typeChips = scoutingOn && typeCounts.scouting > 0 && (
+    <div className="sg-type-chips" role="group" aria-label="Show games">
+      {[['all', 'All', current?.games.length || 0], ['ours', 'Ours', typeCounts.ours], ['scouting', 'Scouting', typeCounts.scouting]].map(([k, l, n]) => (
+        <button key={k} type="button" className={`sg-type-chip ${typeFilter === k ? 'is-on' : ''}`} aria-pressed={typeFilter === k} onClick={() => setTypeFilter(k)}>
+          {l}<span>{n}</span>
+        </button>
+      ))}
+    </div>
+  );
+  const typeBadge = (g) => (scoutingOn && typeCounts.scouting > 0
+    ? (typeOf(g) === 'scouting' ? <span className="sg-tag is-scout">Scouting</span> : <span className="sg-tag is-ours">Ours</span>)
+    : null);
+
   const laptop = (
     <>
       <header className="sg-header">
@@ -551,6 +737,10 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                   {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
                 </select>
               </label>
+              {typeChips}
+              {!viewer && !current.shared && current.games.length > 1 && (
+                <button type="button" className="sg-btn sg-btn-sm sg-btn-outline" onClick={() => startJoin(null)}>Join games</button>
+              )}
               <span className="sg-spacer" />
               <span className="sg-muted">{viewer ? 'Analyse = open in GAA Analysis' : `Open = load onto the pitch${isGAA ? ' · Analyse = open in GAA Analysis' : ''}`}</span>
             </div>
@@ -570,7 +760,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                       <div key={id} className="sg-row" role="row">
                         <span className="sg-date">{fmtDay(d)}</span>
                         <span className="sg-match">
-                          <strong>{fixture}{analysisTypeOf(g) === 'video' && <span className="sg-type">Video</span>}</strong>
+                          <strong>{fixture}{analysisTypeOf(g) === 'video' && <span className="sg-type">Video</span>}{typeBadge(g)}</strong>
                           {fixture !== g.gameName && <span className="sg-raw">{g.gameName}</span>}
                         </span>
                         <span>{g.gameDataCount || '—'}</span>
@@ -636,6 +826,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
         </select>
       </div>
 
+      {typeChips}
       {noMatches && <p className="sg-empty-row">No games match “{search}”.</p>}
       {groups.map((grp) => (
         <React.Fragment key={grp.month || 'all'}>
@@ -647,7 +838,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               <div key={id} className={`sg-game-card ${analysisTypeOf(g) === 'video' ? 'is-video' : ''}`}>
                 <div className="sg-game-text">
                   <strong>{fixture}</strong>
-                  <span className="sg-muted">{fmtDay(d)} · {shotsText(g)}</span>
+                  <span className="sg-muted sg-meta">{typeBadge(g)}{fmtDay(d)} · {shotsText(g)}</span>
                 </div>
                 {viewer ? (
                   isGAA && <button type="button" className="sg-btn sg-btn-sm sg-btn-soft" onClick={() => analyse(current.name, g)}>Analyse</button>
@@ -696,13 +887,60 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               </div>
             )}
 
+            {scoutingOn && (
+              <div className="sg-gametype">
+                <span className="sg-kicker">THIS GAME IS</span>
+                <div className="sg-gametype-btns" role="radiogroup" aria-label="Game type">
+                  <button type="button" role="radio" aria-checked={typeOf(gameMenu) === 'ours'} className={typeOf(gameMenu) === 'ours' ? 'is-ours' : ''} disabled={!club.canEdit} onClick={() => setGameType(gameMenu, 'ours')}>
+                    One of ours<small>counts in your season</small>
+                  </button>
+                  <button type="button" role="radio" aria-checked={typeOf(gameMenu) === 'scouting'} className={typeOf(gameMenu) === 'scouting' ? 'is-scout' : ''} disabled={!club.canEdit} onClick={() => setGameType(gameMenu, 'scouting')}>
+                    Scouting<small>feeds Opposition</small>
+                  </button>
+                </div>
+                {club.canEdit && <span className="sg-note">Set from the team names. Change it if it’s wrong.</span>}
+              </div>
+            )}
+
             <div className="sg-options">
+              {scoutingOn && club.canSeeScouting && otherTeamOf(gameMenu) && (
+                <button type="button" className="sg-option" onClick={() => openOpposition(gameMenu)}>
+                  <i className="is-blue">◎</i><span><strong>See {otherTeamOf(gameMenu)} in Opposition</strong><small>Their shots, scorers and frees</small></span>
+                </button>
+              )}
               <button type="button" className="sg-option" onClick={() => handleLoadGame(gameMenu)}>
                 <i className="is-purple">▶</i><span><strong>Open on the pitch</strong><small>Keep tagging or edit shots</small></span>
               </button>
               {isGAA && analysisTypeOf(gameMenu) !== 'video' && (
                 <button type="button" className="sg-option" onClick={() => analyse(current.name, gameMenu)}>
                   <i className="is-green">↗</i><span><strong>Analyse this game</strong><small>Opens GAA Analysis filtered to this game</small></span>
+                </button>
+              )}
+              {!current?.shared && (
+                <button type="button" className="sg-option" onClick={() => (renameOpen ? setRenameOpen(false) : startRename())}>
+                  <i className="is-amber">✎</i><span><strong>Rename</strong><small>{gameMenu.gameName}</small></span>
+                </button>
+              )}
+              {renameOpen && (
+                <form className="sg-rename" onSubmit={(e) => { e.preventDefault(); handleRename(); }}>
+                  <input
+                    type="text"
+                    value={renameText}
+                    onChange={(e) => setRenameText(e.target.value)}
+                    aria-label="New name"
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button type="button" className="sg-btn" onClick={() => setRenameOpen(false)}>Cancel</button>
+                  <button type="submit" className="sg-btn sg-btn-primary" disabled={working || !renameText.trim() || renameText.trim() === gameMenu.gameName}>
+                    {working ? 'Saving…' : 'Save'}
+                  </button>
+                </form>
+              )}
+              {!current?.shared && current?.games.length > 1 && (
+                <button type="button" className="sg-option" onClick={() => startJoin(gameMenu)}>
+                  <i className="is-green">⊕</i><span><strong>Join with another game</strong><small>e.g. put the 1st and 2nd half together</small></span>
                 </button>
               )}
               {!current?.shared && (
@@ -756,6 +994,11 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
                   <i className="is-amber">↻</i><span><strong>{current.isPublished ? 'Update published version' : 'Publish dataset'}</strong></span>
                 </button>
               )}
+              {!current.shared && current.games.length > 1 && (
+                <button type="button" className="sg-option" onClick={() => { setDatasetMenuOpen(false); startJoin(null); }}>
+                  <i className="is-green">⊕</i><span><strong>Join games</strong><small>Put halves of the same match together</small></span>
+                </button>
+              )}
               {!current.shared && !deleteOpen && (
                 <button type="button" className="sg-option is-danger" onClick={() => setDeleteOpen(true)}>
                   <i className="is-red">✕</i><span><strong>Delete dataset</strong><small>Deletes all {current.games.length} games</small></span>
@@ -785,6 +1028,112 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               </div>
             )}
             {current.shared && <p className="sg-note">This dataset was shared with you, so you can analyse or download it but not change or delete it.</p>}
+          </>
+        )}
+      </Modal>
+
+      {/* Join games */}
+      <Modal isOpen={joinOpen && !!current} onRequestClose={() => !working && setJoinOpen(false)} className={`${sheetClass} sg-join`} overlayClassName={overlayClass} contentLabel="Join games">
+        {current && (
+          <>
+            <div className="sg-sheet-head">
+              <div>
+                <h2>Join games</h2>
+                <span className="sg-muted">Pick the parts of one match, e.g. the 1st and 2nd half. They become one game in {current.name}.</span>
+              </div>
+              <button type="button" className="sg-link-btn" onClick={() => setJoinOpen(false)} disabled={working}>Close</button>
+            </div>
+
+            <div className="sg-join-body">
+              <div className="sg-join-pick">
+                <span className="sg-kicker">GAMES IN {current.name.toUpperCase()}</span>
+                <div className="sg-join-list">
+                  {joinCandidates.map(({ g, likely }) => {
+                    const id = gameIdOf(g);
+                    const on = joinIds.includes(id);
+                    const pos = joinOrdered.findIndex((x) => gameIdOf(x) === id);
+                    return (
+                      <label key={id} className={`sg-join-row ${on ? 'is-on' : ''}`}>
+                        <input type="checkbox" checked={on} onChange={() => toggleJoin(id)} />
+                        <span className="sg-join-text">
+                          <strong>{g.gameName}</strong>
+                          <small>{fmtFull(dateOf(g))} · {shotsText(g)}</small>
+                        </span>
+                        {on && joinOrdered.length > 1 && <span className="sg-join-pos">Part {pos + 1}</span>}
+                        {!on && likely && <span className="sg-badge is-green">Other half?</span>}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="sg-join-result">
+                <span className="sg-kicker">JOINED GAME</span>
+                <label className="sg-join-name">Name
+                  <input
+                    type="text"
+                    value={joinName}
+                    onChange={(e) => { setJoinName(e.target.value); setJoinNameTouched(true); }}
+                    placeholder="e.g. Bective_v_OMahonys_Championship"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+
+                {joinOrdered.length < 2 && <p className="sg-note">Pick at least two games.</p>}
+                {joinOrdered.length >= 2 && (
+                  <div className="sg-join-order">
+                    {joinOrdered.map((g, i) => (
+                      <span key={gameIdOf(g)}><b>{i + 1}</b>{g.gameName}</span>
+                    ))}
+                    {joinOrdered.length === 2 && (
+                      <button type="button" className="sg-link-btn" onClick={() => setJoinOrderFlipped((v) => !v)}>Swap order</button>
+                    )}
+                  </div>
+                )}
+
+                {joinPreview.status === 'loading' && <div className="sg-mini-pitch is-loading" />}
+                {joinPreview.status === 'error' && <p className="sg-join-error">{joinPreview.message}</p>}
+                {joinPreview.status === 'ready' && (
+                  <>
+                    <MiniPitch shots={joinPreview.shots} teams={joinPreview.teams} video={joinPreview.video} />
+                    <div className="sg-join-legend">
+                      {joinPreview.teams.slice(0, 4).map((t, i) => (
+                        <span key={t.name}><i style={{ background: TEAM_COLOURS[i] }} />{t.name} · {t.n} shots · shooting {t.end === 'right' ? 'right' : 'left'}</span>
+                      ))}
+                    </div>
+                    <ul className="sg-join-notes">
+                      {joinPreview.notes.map((n) => (
+                        <li key={n.part}>
+                          Part {n.part}: {n.turned.length
+                            ? <>turned {n.turned.join(' and ')} around so each team shoots at the same end as part 1.</>
+                            : <>no change needed, teams already shoot at the same ends.</>}
+                        </li>
+                      ))}
+                      <li>{joinPreview.shots.length} shots in total. Each shot keeps which half it came from.</li>
+                    </ul>
+                  </>
+                )}
+
+                <label className="sg-join-check">
+                  <input type="checkbox" checked={joinRemove} onChange={(e) => setJoinRemove(e.target.checked)} />
+                  <span>Delete the separate games once joined<small>Leave this on so the shots aren’t counted twice in your analysis.</small></span>
+                </label>
+                {current.isPublished && <p className="sg-note">This dataset is published. Use “Update published” afterwards so others see the joined game.</p>}
+
+                <div className="sg-danger-actions">
+                  <button type="button" className="sg-btn" onClick={() => setJoinOpen(false)} disabled={working}>Cancel</button>
+                  <button
+                    type="button"
+                    className="sg-btn sg-btn-primary"
+                    onClick={handleJoin}
+                    disabled={working || joinOrdered.length < 2 || !joinName.trim() || joinPreview.status !== 'ready'}
+                  >
+                    {working ? 'Joining…' : `Join ${joinOrdered.length || ''} games`}
+                  </button>
+                </div>
+              </div>
+            </div>
           </>
         )}
       </Modal>

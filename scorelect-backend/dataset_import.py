@@ -210,15 +210,14 @@ def _verify_admin(req):
     uid = decoded.get("uid")
     email = decoded.get("email")
 
-    is_admin = True
+    # Only users listed in adminSettings/datasetConfig.adminUsers are admins.
+    # A missing or empty list, or an error reading it, means no admins.
+    is_admin = False
     try:
         snap = _db.collection("adminSettings").document("datasetConfig").get()
         if snap.exists:
-            admins = (snap.to_dict() or {}).get("adminUsers", [])
-            # If an admin list is configured, enforce it. If absent, stay lenient
-            # (matches the client-side behaviour in AdminSettings.js).
-            if admins:
-                is_admin = email in admins
+            admins = (snap.to_dict() or {}).get("adminUsers", []) or []
+            is_admin = bool(email) and email in admins
     except Exception as e:
         logger.warning(f"Could not read admin config: {e}")
 

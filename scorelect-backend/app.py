@@ -9,7 +9,7 @@ from collections import Counter  # For counting hashable objects
 import warnings  # For managing warnings
 
 # Third-Party Libraries
-from flask import Flask, request, jsonify, make_response
+from flask import Flask, request, jsonify, make_response, g
 from flask_cors import CORS, cross_origin  # CORS handling
 from flask_talisman import Talisman  # Security enhancements
 import firebase_admin  # Firebase Admin SDK
@@ -69,6 +69,99 @@ def handle_preflight():
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Credentials"] = "true"
         return response
+
+# ---------------------------------------------------------------------------
+# Authentication
+#
+# Every route needs a Firebase ID token in "Authorization: Bearer <token>",
+# except the endpoints listed below. The verified uid is stored in g.auth_uid.
+# Any user id sent in the body, form or query string (uid, user_id, ...) must
+# match the token's uid, so existing route code that reads data.get('uid')
+# keeps working.
+# ---------------------------------------------------------------------------
+
+# Called by third parties or served as static content: no Firebase token.
+AUTH_EXEMPT_ENDPOINTS = {
+    'static',
+    'sitemap',
+    'signup',
+    'stripe_webhook',
+    'stripe_callback',
+}
+
+# Usable while signed out. A token is checked if one is sent.
+AUTH_OPTIONAL_ENDPOINTS = {
+    'get_published_datasets',
+    'sample_dataset',
+    'download_published_dataset',
+    'generate_insights',
+    'retrieve_session',
+    'model_lab.api_get_custom_models',
+}
+
+# Request fields that name the acting user.
+IDENTITY_FIELDS = ('uid', 'user_id', 'creator_uid', 'buyer_uid')
+
+
+def _verify_bearer_token():
+    """Return the uid from a valid Bearer token, or None."""
+    header = request.headers.get('Authorization', '')
+    if not header.startswith('Bearer '):
+        return None
+    token = header[len('Bearer '):].strip()
+    if not token:
+        return None
+    try:
+        return firebase_auth.verify_id_token(token).get('uid')
+    except Exception as e:
+        logging.warning(f"Rejected ID token on {request.path}: {e}")
+        return None
+
+
+def _claimed_user_ids():
+    """User ids the request names in its JSON body, form or query string."""
+    sources = [request.args, request.form]
+    if request.mimetype not in ('multipart/form-data', 'application/x-www-form-urlencoded'):
+        body = request.get_json(silent=True, force=True)
+        if isinstance(body, dict):
+            sources.append(body)
+    claimed = []
+    for source in sources:
+        for field in IDENTITY_FIELDS:
+            value = source.get(field)
+            if value not in (None, ''):
+                claimed.append(value)
+    return claimed
+
+
+def current_auth_uid():
+    """The uid verified for this request, or None."""
+    return getattr(g, 'auth_uid', None)
+
+
+@app.before_request
+def require_firebase_auth():
+    g.auth_uid = None
+    if request.method == 'OPTIONS':
+        return None
+    endpoint = request.endpoint
+    if endpoint is None or endpoint in AUTH_EXEMPT_ENDPOINTS:
+        return None
+
+    uid = _verify_bearer_token()
+    claimed = _claimed_user_ids()
+
+    if uid is None:
+        if endpoint in AUTH_OPTIONAL_ENDPOINTS and not claimed:
+            return None
+        return jsonify({'error': 'Authentication required.'}), 401
+
+    if any(value != uid for value in claimed):
+        logging.warning(f"User id mismatch on {request.path} for token uid {uid}")
+        return jsonify({'error': 'Forbidden.'}), 403
+
+    g.auth_uid = uid
+    return None
 
 @app.after_request
 def after_request(response):
@@ -3080,7 +3173,7 @@ def recalculate_xpoints():
     start_time = time.time()
     
     data = request.get_json() or {}
-    USER_ID = data.get("user_id", "w9ZkqaYVM3dKSqqjWHLDVyh5sVg2")
+    USER_ID = data.get("user_id") or current_auth_uid()
     DATASET_NAME = data.get("dataset_name", "GAA All Shots")
 
     try:

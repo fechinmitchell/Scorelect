@@ -11,6 +11,10 @@ import Modal from 'react-modal'; // Import react-modal
 import { GameProvider } from './GameContext'; // Import GameProvider
 import { UserProvider } from './UserContext'; // Import UserProvider
 import { AuthProvider } from './AuthContext'; // Import AuthProvider
+import { installAuthFetch } from './authFetch';
+
+// Send the Firebase ID token with every backend request
+installAuthFetch();
 
 // Set the app element for react-modal
 Modal.setAppElement('#root'); // Ensure '#root' matches your HTML root element

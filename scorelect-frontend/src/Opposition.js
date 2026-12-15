@@ -16,6 +16,7 @@ import {
 import { canonTeam, classifyGame, isOurTeam, squashName } from './components/scouting';
 import TeamNames, { teamsFromGames } from './components/TeamNames';
 import useIsPhone from './components/useIsPhone';
+import { GaaPitchMap, GaaPitchLegend, loadMarkerColors } from './components/GaaPitchMap';
 import './Opposition.css';
 import './Club.css';
 
@@ -25,7 +26,6 @@ const REPORT_W = 794; // A4 portrait at 96dpi
 const REPORT_H = 1123;
 const CACHE = new Map(); // loaded games for this session, by data source
 
-const COLOURS = { goal: '#fbbf24', point: '#3fd06a', two: '#a855f7', miss: '#ff6b6b', blocked: '#9ca3af' };
 const fmtDay = (d) => (d ? d.toLocaleDateString('en-IE', { day: 'numeric', month: 'short' }) : '—');
 const fmtDate = (d) => (d ? d.toLocaleDateString('en-IE', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 const toDate = (v) => { const d = v ? new Date(v) : null; return d && !Number.isNaN(d.getTime()) ? d : null; };
@@ -33,63 +33,6 @@ const pct = (n) => `${Math.round(n || 0)}%`;
 const one = (n) => (Math.round((n || 0) * 10) / 10).toString();
 const pts = (n) => `${one(n)} pt${one(n) === '1' ? '' : 's'}`;
 const initialsOf = (name) => String(name || '').replace(/[^A-Za-zÀ-ÿ' ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
-
-function shotStyle(s) {
-  const ev = s.ev;
-  if (ev.goals) return { fill: COLOURS.goal, ring: false };
-  if (ev.points) return { fill: ev.twoPointer ? COLOURS.two : COLOURS.point, ring: false };
-  if (ev.act.includes('block')) return { fill: COLOURS.blocked, ring: true };
-  return { fill: COLOURS.miss, ring: true };
-}
-
-/* ---------------- shot map: every shot attacks one goal ---------------- */
-function ShotMap({ shots, vertical = false, light = false }) {
-  const grass = light ? '#e9f5ec' : '#14361f';
-  const line = light ? 'rgba(20,60,30,.55)' : 'rgba(255,255,255,.55)';
-  const faint = light ? 'rgba(20,60,30,.25)' : 'rgba(255,255,255,.2)';
-  // Goal-left frame from gaaData: fx = metres out from the end line, fy = across.
-  // Laptop: goal on the right (turned 180°). Phone: goal at the top.
-  const L = 74; // end line
-  const place = (s) => (vertical ? { x: 88 - s.fy, y: 1 + s.fx } : { x: L - s.fx, y: 88 - s.fy });
-  const W = vertical ? 88 : 75;
-  const H = vertical ? 75 : 88;
-  const at = (d) => (vertical ? { y1: 1 + d, y2: 1 + d, x1: 0, x2: 88 } : { x1: L - d, x2: L - d, y1: 0, y2: 88 });
-  const goal = vertical ? { cx: 44, cy: 1 } : { cx: L, cy: 44 };
-  const clipId = `op-clip-${vertical ? 'v' : 'h'}${light ? '-print' : ''}`;
-  return (
-    <svg className="op-map" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Shot map, ${shots.length} shots`}>
-      <defs>
-        <clipPath id={clipId}>
-          {vertical ? <rect x="0" y="1" width="88" height="74" /> : <rect x="0" y="0" width={L} height="88" />}
-        </clipPath>
-      </defs>
-      <rect x="0" y="0" width={W} height={H} fill={grass} />
-      <line {...at(0)} stroke={line} strokeWidth="0.45" />
-      {[13, 20, 45].map((d) => <line key={d} {...at(d)} stroke={faint} strokeWidth="0.3" />)}
-      <line {...at(72.5)} stroke={line} strokeWidth="0.35" />
-      <circle cx={goal.cx} cy={goal.cy} r="40" fill="none" stroke={faint} strokeWidth="0.35" strokeDasharray="1.4 1.4" clipPath={`url(#${clipId})`} />
-      {vertical
-        ? <rect x="34.5" y="1" width="19" height="13" fill="none" stroke={faint} strokeWidth="0.3" />
-        : <rect x={L - 13} y="34.5" width="13" height="19" fill="none" stroke={faint} strokeWidth="0.3" />}
-      {shots.map((s) => {
-        const p = place(s);
-        const st = shotStyle(s);
-        return st.ring
-          ? <circle key={s._id} cx={p.x} cy={p.y} r="1.25" fill="none" stroke={st.fill} strokeWidth="0.55" />
-          : <circle key={s._id} cx={p.x} cy={p.y} r="1.35" fill={st.fill} stroke="rgba(0,0,0,.45)" strokeWidth="0.25" />;
-      })}
-    </svg>
-  );
-}
-
-const Legend = () => (
-  <div className="op-legend">
-    <span><i style={{ background: COLOURS.point }} />Point</span>
-    <span><i style={{ background: COLOURS.goal }} />Goal</span>
-    <span><i style={{ background: COLOURS.two }} />2-pointer</span>
-    <span><i className="is-ring" style={{ borderColor: COLOURS.miss }} />Miss</span>
-  </div>
-);
 
 /* ================================ page ================================ */
 const Opposition = () => {
@@ -100,6 +43,7 @@ const Opposition = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const isPhone = useIsPhone();
+  const [colors] = useState(loadMarkerColors); // same marker colours as the GAA Dashboard
 
   /* ----- every GAA pitch game you can see ----- */
   const sources = useMemo(() => {
@@ -412,25 +356,15 @@ const Opposition = () => {
     <section className="op-card op-map-card">
       <div className="op-card-head">
         <h2>Where they shoot from</h2>
-        {!isPhone && <span className="op-muted">all shots turned to attack the same goal</span>}
-        <div className="op-spacer" />
-        {!isPhone && <Legend />}
+        <span className="op-muted">every shot attacking the same goal</span>
       </div>
       <div className="op-map-wrap">
-        <ShotMap shots={view.shots} vertical={isPhone} />
-        {!isPhone && (
-          <div className="op-zones">
-            <strong>SCORES BY ZONE</strong>
-            {view.zones.map((z) => <span key={z.l}>{z.l} · <b>{z.v}%</b>{z.extra ? ` (${z.extra})` : ''}</span>)}
-          </div>
-        )}
+        <GaaPitchMap shots={view.shots} colors={colors} vertical={isPhone} label={`${current.name} shot map`} />
       </div>
-      {isPhone && <Legend />}
-      {isPhone && (
-        <div className="op-zones is-inline">
-          {view.zones.map((z) => <span key={z.l}>{z.l} <b>{z.v}%</b></span>)}
-        </div>
-      )}
+      <GaaPitchLegend colors={colors} />
+      <div className="op-zones is-inline" aria-label="Scores by zone">
+        {view.zones.map((z) => <span key={z.l}>{z.l} <b>{z.v}%</b>{!isPhone && z.extra ? ` (${z.extra})` : ''}</span>)}
+      </div>
     </section>
   );
   const tagClass = (t) => (t === 'FREES' ? 'is-free' : t === 'GOALS' ? 'is-goal' : t === '2-POINTERS' ? 'is-two' : '');
@@ -518,10 +452,8 @@ const Opposition = () => {
         <div className="op-r-row">
           <div className="op-r-map">
             <h2>Where they shoot from</h2>
-            <ShotMap shots={view.shots} light />
-            <div className="op-r-legend">
-              <span><i style={{ background: COLOURS.point }} />Point</span><span><i style={{ background: COLOURS.goal }} />Goal</span><span><i style={{ background: COLOURS.two }} />2-pointer</span><span><i className="is-ring" style={{ borderColor: COLOURS.miss }} />Miss</span>
-            </div>
+            <GaaPitchMap shots={view.shots} colors={colors} width={330} height={400} small />
+            <GaaPitchLegend colors={colors} className="op-r-legend" />
             <div className="op-r-zones">{view.zones.map((z) => <span key={z.l}>{z.l}: <b>{z.v}%</b> of scores</span>)}</div>
           </div>
           <div className="op-r-side">

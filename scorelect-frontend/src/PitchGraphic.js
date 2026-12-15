@@ -12,7 +12,9 @@ import './PitchGraphic.css';
 import './SavedGames.css';
 import './PitchGraphicMobile.css';
 import './PitchGraphicLaptop.css';
-import AggregatedData from './AggregatedData';
+import './PitchGraphicExtras.css';
+import { useCalibrationModel } from './components/Model2026';
+import { evaluateShot } from './components/shotScoring';
 import { onSnapshot } from 'firebase/firestore'; // Add this import
 import { GameContext } from './GameContext'; // Import GameContext
 import { Rnd } from 'react-rnd';
@@ -52,7 +54,7 @@ const PitchGraphic = () => {
   const [openLineDialog, setOpenLineDialog] = useState(false);
   const [formData, setFormData] = useState({
     action: initialActionButtons[0].value, // Default action value
-    team: 'Armagh',
+    team: '',
     playerName: '',
     player: '',
     position: 'forward',
@@ -119,6 +121,10 @@ const PitchGraphic = () => {
   const [lastSaved, setLastSaved] = useState(null); // { label, color } for the undo toast
   const toastTimerRef = useRef(null);
   const lastChoicesRef = useRef({}); // remembers foot/pressure per player
+  const noPlayerTeamRef = useRef(''); // team picked for shots tagged without a player
+  const [reviewHalf, setReviewHalf] = useState('all');
+  const [saveAttempted, setSaveAttempted] = useState(false);
+  const { calibrationModel } = useCalibrationModel();
   const mobileUploadRef = useRef(null);
   const [sheetType, setSheetType] = useState('play');
   const [showMoreActions, setShowMoreActions] = useState(false);
@@ -341,6 +347,7 @@ const PitchGraphic = () => {
       // If opening (i.e. modal currently closed) then copy coords into reviewData
       if (!isModalOpen) {
         setReviewData([...coords]);
+        setReviewHalf('all');
       }
       setIsModalOpen(!isModalOpen);
     };
@@ -635,19 +642,6 @@ const PitchGraphic = () => {
     setIsSaveModalOpen(true);
   };
 
-    // Aggregate data by team and action
-    const aggregateData = coords.reduce((acc, curr) => {
-      const { team, action } = curr;
-      if (!acc[team]) {
-        acc[team] = {};
-      }
-      if (!acc[team][action]) {
-        acc[team][action] = 0;
-      }
-      acc[team][action]++;
-      return acc;
-    }, {});
-
     useEffect(() => {
       console.log(' GAA Pitch mounted. LoadedCoords from context:', loadedCoords);
       if (loadedCoords) {
@@ -687,20 +681,9 @@ const handleSaveGame = async () => {
   //   Swal.fire('Invalid Game Name', 'Please enter a valid game name.', 'warning');
   //   return;
   // }
-    if (!saveTeamName.trim()) {
-    Swal.fire('Missing Team', 'Please enter your team name.', 'warning');
-    return;
-  }
-  if (!saveOpposition.trim()) {
-    Swal.fire('Missing Opposition', 'Please enter the opposition name.', 'warning');
-    return;
-  }
-  if (!saveCompetition) {
-    Swal.fire('Missing Competition', 'Please select a competition.', 'warning');
-    return;
-  }
-  if (!matchDate) {
-    Swal.fire('Missing Date', 'Please choose a match date.', 'warning');
+  // Missing fields are shown in red in the dialog
+  if (!saveTeamName.trim() || !saveOpposition.trim() || !saveCompetition || !matchDate) {
+    setSaveAttempted(true);
     return;
   }
 
@@ -811,6 +794,7 @@ const handleSaveGame = async () => {
       }
       // Reset modal state
       setIsSaveModalOpen(false);
+      setSaveAttempted(false);
       setSaveTeamName('');
       setSaveOpposition('');
       setSaveCompetition('');
@@ -1034,13 +1018,45 @@ const buildGameName = () => {
       return;
     }
 
+    // No player picked: ask which team the shot is for, rather than guessing.
+    // Once a team has been chosen this way, later shots without a player use it.
+    if (!selectedPlayer && !noPlayerTeamRef.current) {
+      Swal.fire({
+        title: 'Pick a player first',
+        html: `Tap a player number, then tap the pitch.<br/><span style="opacity:.8">Or tag this one without a player for:</span>`,
+        icon: 'info',
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonText: team1,
+        denyButtonText: team2,
+        cancelButtonText: 'Pick a player',
+        confirmButtonColor: '#8b5cf6',
+        denyButtonColor: '#3f3d4a',
+        background: '#26242c',
+        color: '#f2f0f5',
+      }).then((r) => {
+        if (!r.isConfirmed && !r.isDenied) return;
+        const team = r.isConfirmed ? team1 : team2;
+        noPlayerTeamRef.current = team;
+        const a0 = actionType && actionType.type !== 'line' ? actionType : actionButtons[0];
+        setActionType(a0);
+        setFormData((f) => ({
+          ...f, team, player: '', playerName: '', x: newCoord.x, y: newCoord.y, type: a0.value,
+          action: f.action || a0.value,
+        }));
+        setOpenDialog(true);
+      });
+      return;
+    }
+
     // Keep the player selected between shots: if an action was reset after the last
     // save but a player is still highlighted, fall back to the default marker action.
     let act = actionType;
-    if (!act && selectedPlayer) {
+    if (!act && (selectedPlayer || noPlayerTeamRef.current)) {
       act = actionButtons[0];
       setActionType(act);
     }
+    const shotTeam = selectedPlayer ? selectedPlayer.team : noPlayerTeamRef.current;
 
     if (act && act.type === 'line') {
       if (currentCoords.length === 0) {
@@ -1075,7 +1091,7 @@ const buildGameName = () => {
       }
     } else if (act) {
       // Regular marker action
-      setFormData({ ...formData, x: newCoord.x, y: newCoord.y, type: act.value });
+      setFormData({ ...formData, team: shotTeam || formData.team, x: newCoord.x, y: newCoord.y, type: act.value });
       setOpenDialog(true);
     } else {
       // No action type selected
@@ -1217,7 +1233,7 @@ const buildGameName = () => {
     // Reset the form, but keep the selected player (still highlighted) and the minute
     setFormData({
       action: 'point',
-      team: selectedPlayer ? selectedPlayer.team : 'Armagh',
+      team: selectedPlayer ? selectedPlayer.team : (noPlayerTeamRef.current || team1 || ''),
       playerName: selectedPlayer ? selectedPlayer.playerName : '',
       player: selectedPlayer ? selectedPlayer.playerNumber : '',
       position: 'forward',
@@ -1340,6 +1356,7 @@ const buildGameName = () => {
     // If opening the modal (i.e. isModalOpen is false) then copy current coords into reviewData.
     if (!isModalOpen) {
       setReviewData([...coords]);
+      setReviewHalf('all');
     }
     setIsModalOpen(!isModalOpen);
   };
@@ -2111,6 +2128,127 @@ const handleUploadRawData = (event) => {
   );
 
   // =====================================================================
+  //  Live expected score (replaces the old action counts)
+  // =====================================================================
+
+  const liveXs = (() => {
+    const teamOrder = [team1, team2].filter(Boolean);
+    const byTeam = {};
+    const byPlayer = {};
+    const missed = [];
+    coords.forEach((c, idx) => {
+      if (c.from && c.to) return;
+      if (!Number.isFinite(Number(c.x)) || !Number.isFinite(Number(c.y))) return;
+      const ev = evaluateShot(c, calibrationModel);
+      const x = ev.xP + ev.xG * 3;
+      const team = c.team || 'Unknown';
+      if (!teamOrder.includes(team)) teamOrder.push(team);
+      const t = byTeam[team] || (byTeam[team] = { score: 0, goals: 0, points: 0, xScore: 0, shots: 0, scored: 0 });
+      t.score += ev.value; t.goals += ev.goals; t.points += ev.points; t.xScore += x; t.shots += 1; if (ev.scored) t.scored += 1;
+      if (c.player !== '' && c.player !== undefined && c.player !== null) {
+        const key = `${team}|${c.player}`;
+        const p = byPlayer[key] || (byPlayer[key] = { team, number: c.player, name: c.playerName || '', score: 0, goals: 0, points: 0, xScore: 0, shots: 0 });
+        p.score += ev.value; p.goals += ev.goals; p.points += ev.points; p.xScore += x; p.shots += 1;
+        if (c.playerName) p.name = c.playerName;
+      }
+      if (!ev.scored && x > 0) missed.push({ c, idx, x });
+    });
+    return {
+      teams: teamOrder.filter((n) => byTeam[n]).map((n) => ({ name: n, ...byTeam[n], diff: byTeam[n].score - byTeam[n].xScore })),
+      players: Object.values(byPlayer).map((p) => ({ ...p, diff: p.score - p.xScore }))
+        .sort((a, b) => (b.score - a.score) || (b.diff - a.diff)).slice(0, 5),
+      missed: missed.sort((a, b) => b.x - a.x).slice(0, 3),
+    };
+  })();
+
+  const signed1 = (n) => `${n >= 0 ? '+' : '−'}${Math.abs(n).toFixed(1)}`;
+  const lineOf = (g, p) => `${g}-${String(p).padStart(2, '0')}`;
+
+  const renderLiveXs = () => (
+    <section className="pg-xs" aria-label="Live expected score">
+      <header className="pg-xs-head">
+        <h3>Expected score</h3>
+        <span>What the chances were worth, from the Scorelect model. Above expected means good finishing.</span>
+      </header>
+      {liveXs.teams.length === 0 ? (
+        <p className="pg-xs-empty">Tag a shot to see the expected score build up.</p>
+      ) : (
+        <>
+          <div className="pg-xs-teams">
+            {liveXs.teams.map((t) => {
+              const max = Math.max(t.score, t.xScore, 1);
+              const colour = t.name === team1 ? team1Color.main : t.name === team2 ? team2Color.main : '#8b8b99';
+              return (
+                <div key={t.name} className="pg-xs-team" style={{ borderTopColor: colour }}>
+                  <div className="pg-xs-team-top">
+                    <strong>{t.name}</strong>
+                    <span className={`pg-xs-pill ${t.diff >= 0 ? 'is-up' : 'is-down'}`}>{signed1(t.diff)}</span>
+                  </div>
+                  <div className="pg-xs-nums">
+                    <span><b>{lineOf(t.goals, t.points)}</b><small>Score ({t.score})</small></span>
+                    <span><b>{t.xScore.toFixed(1)}</b><small>Expected</small></span>
+                  </div>
+                  <div className="pg-xs-bars" aria-hidden="true">
+                    <i className="is-actual" style={{ width: `${(t.score / max) * 100}%` }} />
+                    <i className="is-expected" style={{ width: `${(t.xScore / max) * 100}%` }} />
+                  </div>
+                  <small className="pg-xs-meta">{t.scored} from {t.shots} shot{t.shots === 1 ? '' : 's'} · average chance {Math.round((t.xScore / Math.max(t.shots, 1)) * 100)}%</small>
+                </div>
+              );
+            })}
+          </div>
+          <div className="pg-xs-cols">
+            <div>
+              <h4>Top scorers v expected</h4>
+              {liveXs.players.length === 0 && <span className="pg-xs-none">No players tagged yet</span>}
+              {liveXs.players.map((p) => (
+                <div key={`${p.team}|${p.number}`} className="pg-xs-row">
+                  <span className="pg-xs-who"><b>#{p.number}</b> {p.name || p.team}</span>
+                  <span>{lineOf(p.goals, p.points)}</span>
+                  <span className="pg-xs-x">x {p.xScore.toFixed(1)}</span>
+                  <span className={`pg-xs-pill ${p.diff >= 0 ? 'is-up' : 'is-down'}`}>{signed1(p.diff)}</span>
+                </div>
+              ))}
+            </div>
+            <div>
+              <h4>Best chances missed</h4>
+              {liveXs.missed.length === 0 && <span className="pg-xs-none">None missed yet</span>}
+              {liveXs.missed.map(({ c, idx, x }) => (
+                <div key={idx} className="pg-xs-row">
+                  <span className="pg-xs-who">
+                    {c.minute ? `${c.minute}' ` : ''}{c.player !== '' && c.player !== undefined ? `#${c.player} ` : ''}{c.playerName || c.team}
+                  </span>
+                  <span className="pg-xs-act">{c.action}</span>
+                  <span className="pg-xs-x">worth {x.toFixed(1)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+    </section>
+  );
+
+  // =====================================================================
+  //  Review data helpers
+  // =====================================================================
+
+  const reviewRows = reviewData
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => reviewHalf === 'all' || (c.half || '1') === reviewHalf);
+  const withCurrent = (list, value) => {
+    const v = value === undefined || value === null ? '' : String(value);
+    return v === '' || list.includes(v) ? list : [v, ...list];
+  };
+  const reviewTeamOptions = (current) => withCurrent([team1, team2].filter(Boolean), current);
+  const whereText = (c) => {
+    if (c.from && c.to) return 'pass';
+    const g = shotGeometry(c);
+    return g ? `${Math.round(g.dist)}m` : '—';
+  };
+  const reviewDirty = isModalOpen && (reviewData.length !== coords.length || reviewData.some((c, i) => c !== coords[i]));
+
+  // =====================================================================
   //  Mobile layout
   // =====================================================================
 
@@ -2332,7 +2470,7 @@ const handleUploadRawData = (event) => {
       </div>
 
       <div className="pg-m-extra">
-        <AggregatedData data={aggregateData} />
+        {renderLiveXs()}
       </div>
 
       {renderMobileToolbar()}
@@ -2940,8 +3078,8 @@ const handleUploadRawData = (event) => {
             </section>
           </div>
 
-          <div className="aggregated-data-container" style={{ maxWidth: stageW }}>
-            <AggregatedData data={aggregateData} />
+          <div style={{ width: stageW, maxWidth: '100%' }}>
+            {renderLiveXs()}
           </div>
         </main>
       </div>
@@ -3613,339 +3751,113 @@ const handleUploadRawData = (event) => {
   <Modal
     isOpen={isSaveModalOpen}
     onRequestClose={() => setIsSaveModalOpen(false)}
-    contentLabel="Save Game"
-    style={{
-      content: {
-        top: '50%',
-        left: '50%',
-        right: 'auto',
-        bottom: 'auto',
-        marginRight: '-50%',
-        transform: 'translate(-50%, -50%)',
-        width: mw('80%'),
-        maxHeight: '80%',
-        overflowY: 'auto',
-        background: '#2e2e2e',
-        padding: '30px',
-        borderRadius: '10px',
-        boxShadow: '0 4px 8px rgba(0, 0, 0, 0.2)',
-      },
-      overlay: {
-        backgroundColor: 'rgba(0, 0, 0, 0.5)',
-        zIndex: 1000,
-      },
-    }}
+    contentLabel="Save game"
+    className={`pg-dlg2 ${isMobileViewport ? 'is-sheet' : ''}`}
+    overlayClassName={`pg-dlg2-overlay ${isMobileViewport ? 'is-sheet' : ''}`}
   >
-    <h2 style={{ marginBottom: '20px', color: '#fff' }}>Save Game</h2>
-
-    {/* Warning Message if Datasets Failed to Fetch */}
-    {datasetsFetchError && (
-      <div
-        style={{
-          color: '#dc3545',
-          marginBottom: '15px',
-          padding: '10px',
-          border: '1px solid #dc3545',
-          borderRadius: '5px',
-          backgroundColor: '#f8d7da',
-        }}
-      >
-        <strong>Warning:</strong> Failed to fetch datasets. You can still save your game, but saving to a dataset won't be available.
+    <header className="pg-dlg2-head">
+      <div>
+        <h2>Save game</h2>
+        <span>
+          {coords.length} action{coords.length === 1 ? '' : 's'} · {headerNames[0]} {teamScoreText(headerNames[0])} – {teamScoreText(headerNames[1])} {headerNames[1]}
+        </span>
       </div>
-    )}
+      <button type="button" className="pg-m-icon-btn" aria-label="Close" onClick={() => setIsSaveModalOpen(false)}>
+        <Icon d="M6 6l12 12M18 6 6 18" />
+      </button>
+    </header>
 
-    {/* Game Name Input
-    <div style={{ marginBottom: '20px' }}>
-      <label
-        htmlFor="gameName"
-        style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}
-      >
-        Game Name:
-      </label>
-      <input
-        type="text"
-        id="gameName"
-        value={gameName}
-        onChange={(e) => setGameName(e.target.value)}
-        placeholder="Enter game name"
-        style={{
-          width: '100%',
-          padding: '10px',
-          borderRadius: '5px',
-          border: '1px solid #ccc',
-        }}
-      />
-    </div> */}
+    <div className="pg-dlg2-body">
+      {datasetsFetchError && (
+        <div className="pg-dlg2-warn" role="status">Couldn’t load your datasets. You can still save the game.</div>
+      )}
 
-    {/* Match Date Input */}
-    <div style={{ marginBottom: '20px' }}>
-      <label
-        htmlFor="matchDate"
-        style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}
-      >
-        Match Date:
-      </label>
-      <input
-        type="date"
-        id="matchDate"
-        value={matchDate}
-        onChange={(e) => setMatchDate(e.target.value)}
-        style={{
-          width: '100%',
-          padding: '10px',
-          borderRadius: '5px',
-          border: '1px solid #ccc',
-        }}
-      />
-    </div>
-
-        {/* Team Name */}
-    <div style={{ marginBottom: '20px' }}>
-      <label htmlFor="saveTeamName" style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}>
-        Team Name: <span style={{ color: '#dc3545' }}>*</span>
-      </label>
-      <input
-        type="text"
-        id="saveTeamName"
-        value={saveTeamName}
-        onChange={(e) => setSaveTeamName(e.target.value)}
-        placeholder="e.g. Louth"
-        style={{ width: '100%', padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
-      />
-    </div>
-
-    {/* Opposition */}
-    <div style={{ marginBottom: '20px' }}>
-      <label htmlFor="saveOpposition" style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}>
-        Opposition: <span style={{ color: '#dc3545' }}>*</span>
-      </label>
-      <input
-        type="text"
-        id="saveOpposition"
-        value={saveOpposition}
-        onChange={(e) => setSaveOpposition(e.target.value)}
-        placeholder="e.g. Meath"
-        style={{ width: '100%', padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
-      />
-    </div>
-
-    {/* Competition */}
-    <div style={{ marginBottom: '20px' }}>
-      <label htmlFor="saveCompetition" style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}>
-        Competition: <span style={{ color: '#dc3545' }}>*</span>
-      </label>
-      <select
-        id="saveCompetition"
-        value={saveCompetition}
-        onChange={(e) => setSaveCompetition(e.target.value)}
-        style={{ width: '100%', padding: '10px', borderRadius: '5px', border: '1px solid #ccc' }}
-      >
-        <option value="">-- Select a Competition --</option>
-        {COMPETITIONS.map((c) => (
-          <option key={c} value={c}>{c}</option>
-        ))}
-      </select>
-    </div>
-
-    <div style={{ marginBottom: '20px', color: '#b0b0b0', fontSize: '13px' }}>
-      Will be saved as:{' '}
-      <strong style={{ color: '#9254de' }}>
-        {buildGameName() ? `${buildGameName()}.json` : '—'}
-      </strong>
-    </div>
-
-    {/* Save to Dataset Section with Refresh Button */}
-    <div style={{ marginBottom: '20px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', marginBottom: '5px' }}>
-        <label
-          htmlFor="saveToDataset"
-          style={{ fontWeight: 'bold', color: '#fff', marginRight: '10px' }}
-        >
-          Save to Dataset:
+      <div className="pg-dlg2-grid">
+        <label className={`pg-dlg2-field ${saveAttempted && !saveTeamName.trim() ? 'is-invalid' : ''}`}>
+          <span>Your team <b aria-hidden="true">*</b></span>
+          <input type="text" value={saveTeamName} onChange={(e) => setSaveTeamName(e.target.value)} placeholder="e.g. Bective" />
+          {saveAttempted && !saveTeamName.trim() && <small>Enter your team</small>}
         </label>
-        <button
-          onClick={handleRefreshDatasets}
-          disabled={isRefreshingDatasets}
-          style={{
-            padding: '5px 10px',
-            backgroundColor: isRefreshingDatasets ? '#6c757d' : '#007bff',
-            color: '#fff',
-            border: 'none',
-            borderRadius: '4px',
-            cursor: isRefreshingDatasets ? 'not-allowed' : 'pointer',
-            fontSize: '12px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '5px',
-          }}
-          title="Refresh the list of available datasets"
-        >
-          {isRefreshingDatasets && (
-            <span
-              style={{
-                width: '12px',
-                height: '12px',
-                border: '2px solid #f3f3f3',
-                borderTop: '2px solid #fff',
-                borderRadius: '50%',
-                animation: 'spin 1s linear infinite',
-              }}
-            ></span>
-          )}
-          {isRefreshingDatasets ? 'Refreshing...' : 'Refresh'}
-        </button>
+        <label className={`pg-dlg2-field ${saveAttempted && !saveOpposition.trim() ? 'is-invalid' : ''}`}>
+          <span>Opposition <b aria-hidden="true">*</b></span>
+          <input type="text" value={saveOpposition} onChange={(e) => setSaveOpposition(e.target.value)} placeholder="e.g. Simonstown" />
+          {saveAttempted && !saveOpposition.trim() && <small>Enter the opposition</small>}
+        </label>
       </div>
-      
-      <select
-        id="saveToDataset"
-        value={saveToDataset ? selectedDataset : ''}
-        onChange={(e) => {
-          const value = e.target.value;
-          if (value === '') {
-            setSaveToDataset(false);
-            setSelectedDataset('');
-            setNewDatasetName('');
-          } else {
-            setSaveToDataset(true);
-            setSelectedDataset(value);
-          }
-        }}
-        style={{
-          width: '100%',
-          padding: '10px',
-          borderRadius: '5px',
-          border: '1px solid #ccc',
-        }}
-      >
-        <option value="">-- Select a Dataset --</option>
-        {availableDatasets.map((dataset, index) => (
-          <option key={index} value={dataset}>
-            {dataset}
-          </option>
-        ))}
-        <option value="new">Create New Dataset</option>
-      </select>
 
-      {saveToDataset && selectedDataset === 'new' && (
-        <div style={{ marginTop: '15px' }}>
-          <label
-            htmlFor="newDatasetName"
-            style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', color: '#fff' }}
-          >
-            New Dataset Name:
-          </label>
+      <div className={`pg-dlg2-field ${saveAttempted && !saveCompetition ? 'is-invalid' : ''}`}>
+        <span>Competition <b aria-hidden="true">*</b></span>
+        <div className="pg-dlg2-chips is-big" role="radiogroup" aria-label="Competition">
+          {COMPETITIONS.map((c) => (
+            <button key={c} type="button" role="radio" aria-checked={saveCompetition === c} className={saveCompetition === c ? 'is-on' : ''} onClick={() => setSaveCompetition(c)}>
+              {c}
+            </button>
+          ))}
+        </div>
+        {saveAttempted && !saveCompetition && <small>Pick a competition</small>}
+      </div>
+
+      <label className={`pg-dlg2-field is-date ${saveAttempted && !matchDate ? 'is-invalid' : ''}`}>
+        <span>Match date <b aria-hidden="true">*</b></span>
+        <input type="date" value={matchDate} onChange={(e) => setMatchDate(e.target.value)} />
+        {saveAttempted && !matchDate && <small>Choose the date</small>}
+      </label>
+
+      <div className="pg-dlg2-field">
+        <div className="pg-dlg2-label-row">
+          <span>Dataset</span>
+          <button type="button" className="pg-dlg2-link" onClick={handleRefreshDatasets} disabled={isRefreshingDatasets}>
+            {isRefreshingDatasets ? 'Refreshing…' : 'Refresh list'}
+          </button>
+        </div>
+        <select
+          value={saveToDataset ? selectedDataset : ''}
+          onChange={(e) => {
+            const value = e.target.value;
+            if (value === '') {
+              setSaveToDataset(false);
+              setSelectedDataset('');
+              setNewDatasetName('');
+            } else {
+              setSaveToDataset(true);
+              setSelectedDataset(value);
+            }
+          }}
+        >
+          <option value="">No dataset</option>
+          {availableDatasets.map((dataset) => (
+            <option key={dataset} value={dataset}>{dataset}</option>
+          ))}
+          <option value="new">+ New dataset…</option>
+        </select>
+        {saveToDataset && selectedDataset === 'new' && (
           <input
             type="text"
-            id="newDatasetName"
+            className={duplicateDatasetError ? 'is-invalid' : ''}
             value={newDatasetName}
             onChange={(e) => setNewDatasetName(e.target.value)}
-            placeholder="Enter new dataset name"
-            style={{
-              width: '100%',
-              padding: '10px',
-              borderRadius: '5px',
-              border: '1px solid #ccc',
-            }}
+            placeholder="New dataset name, e.g. Bective 2026"
+            aria-label="New dataset name"
           />
-          {duplicateDatasetError && (
-            <div
-              style={{
-                color: '#dc3545',
-                marginTop: '5px',
-                padding: '5px',
-                border: '1px solid #dc3545',
-                borderRadius: '5px',
-                backgroundColor: '#f8d7da',
-              }}
-            >
-              <strong>Error:</strong> Dataset name already exists. Please choose a different name.
-            </div>
-          )}
-        </div>
-      )}
+        )}
+        {duplicateDatasetError && <small className="is-error">You already have a dataset with that name.</small>}
+      </div>
+
+      <div className="pg-dlg2-preview">
+        <span>Saved as</span>
+        {buildGameName() ? <code>{buildGameName()}</code> : <em>fill in the fields above</em>}
+      </div>
     </div>
 
-    {/* Modal Buttons */}
-    <div
-      style={{
-        display: 'flex',
-        justifyContent: 'flex-end',
-        gap: '10px',
-        marginTop: '30px',
-      }}
-    >
-      {/* Review Data Button */}
-      <button
-        onClick={toggleReviewModal}
-        style={{
-          padding: '10px 20px',
-          backgroundColor: '#007bff',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '5px',
-          cursor: 'pointer',
-        }}
-      >
-        Review Data
+    <footer className="pg-dlg2-foot">
+      <button type="button" className="pg-dlg2-ghost" onClick={toggleReviewModal}>Review data</button>
+      <span className="pg-dlg2-spacer" />
+      <button type="button" className="pg-m-cancel" onClick={() => setIsSaveModalOpen(false)}>Cancel</button>
+      <button type="button" className="pg-m-save" onClick={handleSaveGame} disabled={saveButtonStatus === 'loading'}>
+        {saveButtonStatus === 'loading' && <span className="pg-dlg2-spin" aria-hidden="true" />}
+        {saveButtonStatus === 'loading' ? 'Saving…' : saveButtonStatus === 'success' ? 'Saved' : saveButtonStatus === 'error' ? 'Try again' : 'Save game'}
       </button>
-      <button
-        onClick={handleSaveGame}
-        disabled={saveButtonStatus === 'loading'}
-        style={{
-          padding: '10px 20px',
-          backgroundColor: '#28a745',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '5px',
-          cursor: saveButtonStatus === 'loading' ? 'not-allowed' : 'pointer',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '5px',
-        }}
-      >
-        {saveButtonStatus === 'loading' && (
-          <span
-            className="spinner"
-            style={{
-              width: '16px',
-              height: '16px',
-              border: '2px solid #f3f3f3',
-              borderTop: '2px solid #fff',
-              borderRadius: '50%',
-              animation: 'spin 1s linear infinite',
-            }}
-          ></span>
-        )}
-        {saveButtonStatus === 'success' ? (
-          <span>&#10004; Saved!</span>
-        ) : saveButtonStatus === 'error' ? (
-          <span>&#10008; Error</span>
-        ) : (
-          'Save Game'
-        )}
-      </button>
-      <button
-        onClick={() => setIsSaveModalOpen(false)}
-        style={{
-          padding: '10px 20px',
-          backgroundColor: '#dc3545',
-          color: '#fff',
-          border: 'none',
-          borderRadius: '5px',
-          cursor: 'pointer',
-        }}
-      >
-        Exit
-      </button>
-    </div>
-    <style>
-      {`
-        @keyframes spin {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-      `}
-    </style>
+    </footer>
   </Modal>
 
 
@@ -4438,197 +4350,148 @@ const handleUploadRawData = (event) => {
 
 
       <Modal
-      isOpen={isModalOpen}
-      onRequestClose={toggleReviewModal}
-      contentLabel="Review Data"
-      style={{
-        overlay: {
-          zIndex: 2000,  // Higher than Save Game modal's 1000
-          backgroundColor: 'rgba(0, 0, 0, 0.5)'
-        },
-        content: {
-          top: '50%',
-          left: '50%',
-          right: 'auto',
-          bottom: 'auto',
-          transform: 'translate(-50%, -50%)',
-          backgroundColor: '#2e2e2e',
-          padding: '20px',
-          borderRadius: '10px',
-          maxHeight: '80vh',
-          maxWidth: '95vw',
-          overflowY: 'auto',
-          border: 'none'
-        }
-      }}
-    >
-      <div className="review-modal-container">
-        <h2 className="review-modal-header" style={{ color: '#fff', textAlign: 'center', marginBottom: '15px' }}>
-          Review Data
-        </h2>
-        <div style={{ overflowX: 'auto' }}>
-        <table className="review-table" style={{ width: '100%', minWidth: isMobileViewport ? '900px' : undefined, borderCollapse: 'collapse', color: '#fff' }}>
-          <thead>
-            <tr>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Action</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Team</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Player #</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Player Name</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Position</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Pressure</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Foot</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Minute</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Half</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>X</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Y</th>
-              <th style={{ padding: '8px', borderBottom: '1px solid #555' }}>Delete</th>
-            </tr>
-          </thead>
-          <tbody>
-            {reviewData.map((coord, index) => (
-              <tr key={index}>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.action}
-                    onChange={(e) => handleReviewChange(index, 'action', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.team}
-                    onChange={(e) => handleReviewChange(index, 'team', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.player}
-                    onChange={(e) => handleReviewChange(index, 'player', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.playerName}
-                    onChange={(e) => handleReviewChange(index, 'playerName', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.position}
-                    onChange={(e) => handleReviewChange(index, 'position', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.pressure}
-                    onChange={(e) => handleReviewChange(index, 'pressure', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.foot}
-                    onChange={(e) => handleReviewChange(index, 'foot', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.minute}
-                    onChange={(e) => handleReviewChange(index, 'minute', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="text"
-                    value={coord.half || ''}
-                    onChange={(e) => handleReviewChange(index, 'half', e.target.value)}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="number"
-                    value={coord.x}
-                    onChange={(e) => handleReviewChange(index, 'x', parseFloat(e.target.value))}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ padding: '8px' }}>
-                  <input
-                    type="number"
-                    value={coord.y}
-                    onChange={(e) => handleReviewChange(index, 'y', parseFloat(e.target.value))}
-                    style={{ width: '100%', backgroundColor: '#2e2e2e', color: '#fff', border: '1px solid #555', borderRadius: '3px', padding: '4px' }}
-                  />
-                </td>
-                <td style={{ textAlign: 'center', padding: '8px' }}>
-                  <button
-                    className="review-modal-btn"
-                    onClick={() => handleDeleteCoordinate(index)}
-                    style={{
-                      backgroundColor: '#cf4242',
-                      border: 'none',
-                      borderRadius: '3px',
-                      color: '#fff',
-                      padding: '4px 8px',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Delete
-                  </button>
-                </td>
-              </tr>
+        isOpen={isModalOpen}
+        onRequestClose={toggleReviewModal}
+        contentLabel="Review data"
+        className={`pg-dlg2 is-wide ${isMobileViewport ? 'is-sheet' : ''}`}
+        overlayClassName={`pg-dlg2-overlay is-top ${isMobileViewport ? 'is-sheet' : ''}`}
+      >
+        <header className="pg-dlg2-head">
+          <div>
+            <h2>Review data</h2>
+            <span>{reviewData.length} action{reviewData.length === 1 ? '' : 's'}{reviewHalf !== 'all' ? ` · showing ${halfLabel(reviewHalf)} half` : ''}</span>
+          </div>
+          <div className="pg-dlg2-chips" role="group" aria-label="Show half">
+            {['all', ...HALVES.filter(h => reviewData.some(c => (c.half || '1') === h))].map(h => (
+              <button key={h} type="button" className={reviewHalf === h ? 'is-on' : ''} aria-pressed={reviewHalf === h} onClick={() => setReviewHalf(h)}>
+                {h === 'all' ? 'All' : halfLabel(h)}
+              </button>
             ))}
-          </tbody>
-        </table>
-        </div>
-        <div style={{ textAlign: 'right', marginTop: '15px' }}>
-          <button
-            className="review-modal-btn"
-            onClick={handleSaveReviewChanges}
-            style={{
-              backgroundColor: '#007bff',
-              border: 'none',
-              borderRadius: '3px',
-              color: '#fff',
-              padding: '8px 16px',
-              cursor: 'pointer',
-              marginRight: '10px'
-            }}
-          >
-            Save Changes
+          </div>
+          <button type="button" className="pg-m-icon-btn" aria-label="Close" onClick={toggleReviewModal}>
+            <Icon d="M6 6l12 12M18 6 6 18" />
           </button>
-          <button
-            className="review-modal-btn"
-            onClick={toggleReviewModal}
-            style={{
-              backgroundColor: '#6c757d',
-              border: 'none',
-              borderRadius: '3px',
-              color: '#fff',
-              padding: '8px 16px',
-              cursor: 'pointer'
-            }}
-          >
-            Cancel
-          </button>
+        </header>
+
+        <div className="pg-dlg2-body">
+          {reviewRows.length === 0 && <p className="pg-dlg2-empty">Nothing tagged{reviewHalf !== 'all' ? ' in this half' : ''} yet.</p>}
+
+          {!isMobileViewport && reviewRows.length > 0 && (
+            <div className="pg-rv-table-wrap">
+              <table className="pg-rv-table">
+                <thead>
+                  <tr>
+                    <th aria-label="Result" />
+                    <th>Min</th><th>Half</th><th>Team</th><th>#</th><th>Player</th><th>Action</th>
+                    <th>Position</th><th>Pressure</th><th>Foot</th><th>Where</th><th aria-label="Delete" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {reviewRows.map(({ c, i }) => (
+                    <tr key={i}>
+                      <td><span className="pg-m-dot" style={{ background: c.from && c.to ? getColor(c.type) : markerColor(c) }} /></td>
+                      <td><input className="is-xs" inputMode="numeric" aria-label="Minute" value={c.minute || ''} onChange={(e) => handleReviewChange(i, 'minute', e.target.value.replace(/[^0-9+]/g, ''))} /></td>
+                      <td>
+                        <select aria-label="Half" value={c.half || '1'} onChange={(e) => handleReviewChange(i, 'half', e.target.value)}>
+                          {HALVES.map(h => <option key={h} value={h}>{halfLabel(h)}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        <select aria-label="Team" value={c.team || ''} onChange={(e) => handleReviewChange(i, 'team', e.target.value)}>
+                          {reviewTeamOptions(c.team).map(t => <option key={t} value={t}>{t}</option>)}
+                        </select>
+                      </td>
+                      <td><input className="is-xs" aria-label="Player number" value={c.player ?? ''} onChange={(e) => handleReviewChange(i, 'player', e.target.value)} /></td>
+                      <td><input aria-label="Player name" value={c.playerName || ''} onChange={(e) => handleReviewChange(i, 'playerName', e.target.value)} /></td>
+                      <td>
+                        <select aria-label="Action" value={c.action || ''} onChange={(e) => handleReviewChange(i, 'action', e.target.value)}>
+                          {withCurrent(actionCodes, c.action).map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        <select aria-label="Position" value={c.position || ''} onChange={(e) => handleReviewChange(i, 'position', e.target.value)}>
+                          {withCurrent(positions, c.position).map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        <select aria-label="Pressure" value={c.pressure ?? ''} onChange={(e) => handleReviewChange(i, 'pressure', e.target.value)}>
+                          {withCurrent(pressures, c.pressure).map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                      </td>
+                      <td>
+                        <select aria-label="Foot" value={c.foot || ''} onChange={(e) => handleReviewChange(i, 'foot', e.target.value)}>
+                          {withCurrent(feet, c.foot).map(a => <option key={a} value={a}>{a}</option>)}
+                        </select>
+                      </td>
+                      <td className="pg-rv-where">{whereText(c)}</td>
+                      <td>
+                        <button type="button" className="pg-rv-del" aria-label={`Delete ${c.action || 'action'}`} onClick={() => handleDeleteCoordinate(i)}>
+                          <Icon d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {isMobileViewport && reviewRows.map(({ c, i }) => (
+            <div key={i} className="pg-rv-card">
+              <div className="pg-rv-card-head">
+                <span className="pg-m-dot" style={{ background: c.from && c.to ? getColor(c.type) : markerColor(c) }} />
+                <strong>{c.action || 'action'}</strong>
+                <span>{[c.minute ? `${c.minute}'` : '', `${halfLabel(c.half || '1')} half`, whereText(c)].filter(Boolean).join(' · ')}</span>
+                <button type="button" className="pg-rv-del" aria-label={`Delete ${c.action || 'action'}`} onClick={() => handleDeleteCoordinate(i)}>
+                  <Icon d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                </button>
+              </div>
+              <div className="pg-rv-card-grid">
+                <label>Action
+                  <select value={c.action || ''} onChange={(e) => handleReviewChange(i, 'action', e.target.value)}>
+                    {withCurrent(actionCodes, c.action).map(a => <option key={a} value={a}>{a}</option>)}
+                  </select>
+                </label>
+                <label>Team
+                  <select value={c.team || ''} onChange={(e) => handleReviewChange(i, 'team', e.target.value)}>
+                    {reviewTeamOptions(c.team).map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </label>
+                <label>Player #
+                  <input value={c.player ?? ''} inputMode="numeric" onChange={(e) => handleReviewChange(i, 'player', e.target.value)} />
+                </label>
+                <label>Name
+                  <input value={c.playerName || ''} onChange={(e) => handleReviewChange(i, 'playerName', e.target.value)} />
+                </label>
+                <label>Minute
+                  <input value={c.minute || ''} inputMode="numeric" onChange={(e) => handleReviewChange(i, 'minute', e.target.value.replace(/[^0-9+]/g, ''))} />
+                </label>
+                <label>Half
+                  <select value={c.half || '1'} onChange={(e) => handleReviewChange(i, 'half', e.target.value)}>
+                    {HALVES.map(h => <option key={h} value={h}>{halfLabel(h)}</option>)}
+                  </select>
+                </label>
+                <label>Foot
+                  <select value={c.foot || ''} onChange={(e) => handleReviewChange(i, 'foot', e.target.value)}>
+                    {withCurrent(feet, c.foot).map(a => <option key={a} value={a}>{a}</option>)}
+                  </select>
+                </label>
+                <label>Pressure
+                  <select value={c.pressure ?? ''} onChange={(e) => handleReviewChange(i, 'pressure', e.target.value)}>
+                    {withCurrent(pressures, c.pressure).map(a => <option key={a} value={a}>{a}</option>)}
+                  </select>
+                </label>
+              </div>
+            </div>
+          ))}
         </div>
-      </div>
-    </Modal>
+
+        <footer className="pg-dlg2-foot">
+          <span className="pg-dlg2-note">{reviewDirty ? 'You have unsaved changes.' : 'Edit any field, then save.'}</span>
+          <button type="button" className="pg-m-cancel" onClick={toggleReviewModal}>Cancel</button>
+          <button type="button" className="pg-m-save" onClick={handleSaveReviewChanges} disabled={!reviewDirty}>Save changes</button>
+        </footer>
+      </Modal>
 
 
 

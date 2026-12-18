@@ -11,7 +11,7 @@
 //   users/{uid}                        clubIds[], activeClubId
 import {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
-  query, orderBy, limit, writeBatch, arrayUnion, arrayRemove, serverTimestamp, increment,
+  query, orderBy, limit, where, writeBatch, arrayUnion, arrayRemove, serverTimestamp, increment,
 } from 'firebase/firestore';
 import { firestore } from '../firebase';
 
@@ -390,17 +390,32 @@ export async function adminDeleteClub(club, by) {
 // The club's games are the saved games of its owner and analysts.
 // Returns datasets in the same shape as SavedGamesContext: { name: { games: [...] } },
 // each game carrying its gameData so pages don't need to fetch it again.
-export async function loadClubDatasets(club) {
+export async function loadClubDatasets(club, { editor = false } = {}) {
+  // Owner and analysts see every dataset they've saved (to choose what to share).
+  // Players and coaches only get the datasets the club has shared.
   const uids = Array.from(new Set([club.ownerUid, ...(club.analystUids || [])].filter(Boolean)));
+  const shared = Array.isArray(club.sharedDatasets) ? club.sharedDatasets.filter(Boolean) : [];
+  if (!editor && !shared.length) return {};
+  const chunks = [];
+  for (let i = 0; i < shared.length; i += 10) chunks.push(shared.slice(i, i + 10));
+  const reads = uids.map((uid) => {
+    const col = collection(firestore, `savedGames/${uid}/games`);
+    if (editor) return getDocs(col).then((snap) => snap.docs);
+    // only ask for shared datasets, so the database rules can allow the read
+    return Promise.all(chunks.map((c) => getDocs(query(col, where('datasetName', 'in', c)))))
+      .then((snaps) => snaps.flatMap((snap) => snap.docs));
+  });
   const datasets = {};
-  const results = await Promise.allSettled(uids.map((uid) => getDocs(collection(firestore, `savedGames/${uid}/games`))));
+  const results = await Promise.allSettled(reads);
   results.forEach((r, i) => {
     if (r.status !== 'fulfilled') { console.warn('[clubs] could not read games for', uids[i], r.reason); return; }
-    r.value.docs.forEach((d) => {
+    r.value.forEach((d) => {
       const g = d.data();
       if (g.sport && g.sport !== 'GAA') return;
       const name = g.datasetName || 'Club games';
-      if (!datasets[name]) datasets[name] = { games: [], isPublished: false, ownerId: uids[i] };
+      if (!editor && !shared.includes(name)) return;
+      if (!datasets[name]) datasets[name] = { games: [], isPublished: false, ownerId: uids[i], savedBy: [], shared: shared.includes(name) };
+      if (!datasets[name].savedBy.includes(uids[i])) datasets[name].savedBy.push(uids[i]);
       const gd = Array.isArray(g.gameData) ? g.gameData : Object.values(g.gameData || {});
       datasets[name].games.push({
         ...g,
@@ -415,4 +430,13 @@ export async function loadClubDatasets(club) {
     });
   });
   return datasets;
+}
+
+/** Which datasets players and coaches can see. seen = datasets you've decided on (shared or kept private). */
+export async function saveSharedDatasets(clubId, shared, seen) {
+  await updateDoc(doc(firestore, 'clubs', clubId), {
+    sharedDatasets: Array.from(new Set(shared)),
+    sharingSeen: Array.from(new Set(seen)),
+    sharingSetUp: true,
+  });
 }

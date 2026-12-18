@@ -9,7 +9,7 @@ import { firestore } from '../firebase';
 import { SavedGamesContext } from './SavedGamesContext';
 import { settingsFor, saveScoutingSettings, classifyGame } from './scouting';
 import {
-  ADMIN_EMAILS, EDIT_ROLES, clubStatus, getMyClubs, joinWithCode, loadClubDatasets,
+  ADMIN_EMAILS, EDIT_ROLES, clubStatus, getMyClubs, joinWithCode, loadClubDatasets, saveSharedDatasets,
   setActiveClub, setStars as saveStars, touchMember,
 } from './clubs';
 
@@ -91,14 +91,14 @@ export function ClubProvider({ children }) {
     let cancelled = false;
     if (!activeClub) { setClubDatasets({}); return undefined; }
     setClubDataLoading(true);
-    loadClubDatasets(activeClub)
+    loadClubDatasets(activeClub, { editor: EDIT_ROLES.includes(role) })
       .then((d) => { if (!cancelled) setClubDatasets(d); })
       .catch((e) => { console.warn('[ClubContext] club data', e); if (!cancelled) setClubDatasets({}); })
       .finally(() => { if (!cancelled) setClubDataLoading(false); });
     return () => { cancelled = true; };
     // reload when the club, its analysts or the "reload" counter change
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeClub?.id, (activeClub?.analystUids || []).join(','), dataVersion]);
+  }, [activeClub?.id, (activeClub?.analystUids || []).join(','), EDIT_ROLES.includes(role) ? '' : (activeClub?.sharedDatasets || []).join('|'), role, dataVersion]);
 
   // Your own scouting settings (used when you're not in a club)
   useEffect(() => {
@@ -137,6 +137,14 @@ export function ClubProvider({ children }) {
     return out;
   }, [activeClub, role, scouting, clubDatasets]);
 
+  // Which datasets players and coaches see
+  const saveSharing = useCallback(async (shared, seen) => {
+    if (!activeClub) return;
+    const next = { sharedDatasets: shared, sharingSeen: seen, sharingSetUp: true };
+    setClubs((list) => list.map((c) => (c.id === activeClub.id ? { ...c, ...next } : c)));
+    await saveSharedDatasets(activeClub.id, shared, seen);
+  }, [activeClub]);
+
   const switchClub = useCallback(async (clubId) => {
     setActiveClubId(clubId);
     if (user) { try { await setActiveClub(user, clubId); } catch (e) { console.warn(e); } }
@@ -163,12 +171,13 @@ export function ClubProvider({ children }) {
     clubDataLoading,
     scouting,
     saveScouting,
+    saveSharing,
     canSeeScouting: !activeClub || role !== 'player' || scouting.playersSee,
     refresh,
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, refresh, switchClub, updateStars]);
+  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
@@ -177,7 +186,7 @@ export function useClub() {
   return useContext(ClubContext) || {
     user: null, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
     loading: false, canEdit: true, isViewer: false, stars: [], clubDatasets: {}, clubDataLoading: false,
-    scouting: settingsFor(null, null), saveScouting: async () => {}, canSeeScouting: true,
+    scouting: settingsFor(null, null), saveScouting: async () => {}, saveSharing: async () => {}, canSeeScouting: true,
     refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},
   };
 }

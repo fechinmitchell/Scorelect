@@ -2,7 +2,7 @@
 // Club page: invite your panel, members (role, team, remove), teams, plan & billing.
 // Owners manage everything, analysts can invite, coaches and players can view and leave.
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { useClub } from './components/ClubContext';
 import {
@@ -29,16 +29,19 @@ function ago(v) {
   if (days < 30) return `${Math.floor(days / 7)} week${days < 14 ? '' : 's'} ago`;
   return d.toLocaleDateString('en-IE', { day: 'numeric', month: 'short', year: 'numeric' });
 }
+const fmtShort = (d) => d.toLocaleDateString('en-IE', { day: 'numeric', month: 'short' });
 const monthYear = (v) => { const d = toDate(v); return d ? d.toLocaleDateString('en-IE', { month: 'short', year: 'numeric' }) : '—'; };
 
 export default function ClubPage() {
   const navigate = useNavigate();
   const isPhone = useIsPhone();
-  const { user, activeClub: club, role, status, loading, refresh, clubDatasets, scouting, saveScouting } = useClub();
+  const location = useLocation();
+  const { user, activeClub: club, role, status, loading, refresh, clubDatasets, scouting, saveScouting, saveSharing } = useClub();
   const clubGames = useMemo(() => Object.values(clubDatasets || {}).flatMap((d) => d.games || []), [clubDatasets]);
   const teamNameRows = useMemo(() => teamsFromGames(clubGames), [clubGames]);
   const scoutCount = useMemo(() => clubGames.filter((g) => classifyGame(g, scouting) === 'scouting').length, [clubGames, scouting]);
-  const [tab, setTab] = useState('members');
+  const [tab, setTab] = useState(() => (location.state && location.state.tab) || 'members');
+  const [sharingBusy, setSharingBusy] = useState(false);
   const [members, setMembers] = useState([]);
   const [membersLoading, setMembersLoading] = useState(false);
   const [history, setHistory] = useState([]);
@@ -48,6 +51,53 @@ export default function ClubPage() {
 
   const isOwner = role === 'owner';
   const canInvite = role === 'owner' || role === 'analyst';
+
+  // First visit for the owner/analysts: choose what the club sees
+  useEffect(() => {
+    if (club && canInvite && !club.sharingSetUp && !(location.state && location.state.tab)) setTab('data');
+    // only when the club first loads
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [club?.id, canInvite]);
+
+  /* ----- datasets shared with the club ----- */
+  const sharedList = useMemo(() => (club && Array.isArray(club.sharedDatasets) ? club.sharedDatasets : []), [club]);
+  const seenList = useMemo(() => (club && Array.isArray(club.sharingSeen) ? club.sharingSeen : []), [club]);
+  const datasetRows = useMemo(() => Object.entries(clubDatasets || {}).map(([name, info]) => {
+    const games = info.games || [];
+    const last = games.reduce((m, g) => {
+      const d = toDate(g.matchDate);
+      return d && (!m || d > m) ? d : m;
+    }, null);
+    return {
+      name,
+      games: games.length,
+      scouting: games.filter((g) => classifyGame(g, scouting) === 'scouting').length,
+      savedBy: info.savedBy || (info.ownerId ? [info.ownerId] : []),
+      last,
+      shared: sharedList.includes(name),
+      isNew: !sharedList.includes(name) && !seenList.includes(name),
+    };
+  }).sort((a, b) => (b.shared - a.shared) || ((b.last || 0) - (a.last || 0)) || a.name.localeCompare(b.name)), [clubDatasets, sharedList, seenList, scouting]);
+  const newDatasets = datasetRows.filter((d) => d.isNew);
+  const sharedRows = datasetRows.filter((d) => d.shared);
+
+  const setShared = async (name, on) => {
+    const shared = on ? [...sharedList, name] : sharedList.filter((n) => n !== name);
+    const seen = [...seenList, name];
+    setSharingBusy(true);
+    try {
+      await saveSharing(shared, seen);
+    } catch (e) {
+      console.error(e);
+      Swal.fire({ title: 'Couldn’t save', text: e.message || 'Please try again.', icon: 'error', ...SWAL });
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+  const keepPrivate = async (names) => {
+    setSharingBusy(true);
+    try { await saveSharing(sharedList, [...seenList, ...names]); } catch (e) { console.error(e); } finally { setSharingBusy(false); }
+  };
 
   const loadMembers = useCallback(async () => {
     if (!club) return;
@@ -164,7 +214,7 @@ export default function ClubPage() {
   /* ----- pieces ----- */
   const crest = <span className="cl-crest is-big" style={{ background: club.colours?.[0] || '#2f8f4e', color: club.colours?.[1] || '#fff' }}>{initials(club.name)}</span>;
   const teamsText = (club.teams || []).join(', ');
-  const tabs = [['members', 'Members'], ['teams', 'Teams'], ...(isOwner ? [['plan', isPhone ? 'Plan' : 'Plan & billing']] : [])];
+  const tabs = [['members', 'Members'], ['teams', 'Teams'], ...(canInvite ? [['data', 'Data']] : []), ...(isOwner ? [['plan', isPhone ? 'Plan' : 'Plan & billing']] : [])];
 
   const inviteCard = canInvite && club.inviteCode && (
     <section className="cl-card cl-invite">
@@ -279,6 +329,81 @@ export default function ClubPage() {
   );
 
   /* ----- teams ----- */
+  const savedByText = (uids) => uids.map((u) => {
+    if (u === user?.uid) return 'you';
+    const m = members.find((x) => x.uid === u || x.id === u);
+    return m ? (m.name || m.email || 'analyst').split(' ')[0] : 'analyst';
+  }).join(', ');
+
+  const dataBanner = canInvite && newDatasets.length > 0 && (
+    <div className="cl-share-banner" role="status">
+      <span>
+        {club.sharingSetUp
+          ? <><b>{newDatasets[0].name}</b>{newDatasets.length > 1 ? ` and ${newDatasets.length - 1} more` : ''} {newDatasets.length > 1 ? 'aren’t' : 'isn’t'} shared with the club yet.</>
+          : <>Choose which datasets players and coaches see. <b>Until you do, they won’t see any games.</b></>}
+      </span>
+      {club.sharingSetUp && newDatasets.length === 1 && (
+        <button type="button" className="cl-btn cl-btn-primary" disabled={sharingBusy} onClick={() => setShared(newDatasets[0].name, true)}>Share it</button>
+      )}
+      {club.sharingSetUp
+        ? <button type="button" className="cl-link" disabled={sharingBusy} onClick={() => keepPrivate(newDatasets.map((d) => d.name))}>Keep private</button>
+        : tab !== 'data' && <button type="button" className="cl-btn cl-btn-primary" onClick={() => setTab('data')}>Choose datasets</button>}
+    </div>
+  );
+
+  const dataCard = (
+    <section className="cl-card cl-share">
+      <div className="cl-share-head">
+        <h2>Shared with the club</h2>
+        <p className="cl-muted">Players and coaches only see datasets that are switched on. Your other datasets stay private to you.</p>
+      </div>
+      {!datasetRows.length && <p className="cl-muted">No saved games yet. Datasets appear here once you or an analyst save a match.</p>}
+      {datasetRows.length > 0 && (
+        <div className="cl-share-list" role="list">
+          {!isPhone && (
+            <div className="cl-share-row is-head" aria-hidden="true">
+              <span>Shared</span><span>Dataset</span><span>Saved by</span><span>Games</span><span>Last game</span>
+            </div>
+          )}
+          {datasetRows.map((d) => (
+            <div key={d.name} role="listitem" className={`cl-share-row ${d.shared ? 'is-on' : ''}`}>
+              <label className="cl-switch cl-share-switch">
+                <input type="checkbox" checked={d.shared} disabled={sharingBusy} onChange={(e) => setShared(d.name, e.target.checked)} aria-label={`Share ${d.name} with the club`} />
+                <span className="cl-switch-ui" aria-hidden="true" />
+              </label>
+              <span className="cl-share-name">
+                <strong>{d.name}</strong>
+                <span>
+                  <em className={d.shared ? 'is-shared' : ''}>{d.shared ? 'Shared' : 'Private'}</em>
+                  {d.isNew && <em className="is-new">New</em>}
+                  {isPhone
+                    ? <small>{d.games} game{d.games === 1 ? '' : 's'} · {savedByText(d.savedBy)} · {d.last ? fmtShort(d.last) : '—'}</small>
+                    : d.scouting > 0 && <small>{d.games - d.scouting} ours · {d.scouting} scouting</small>}
+                </span>
+              </span>
+              {!isPhone && <span className="cl-muted">{savedByText(d.savedBy)}</span>}
+              {!isPhone && <span>{d.games}</span>}
+              {!isPhone && <span className="cl-muted">{d.last ? fmtShort(d.last) : '—'}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="cl-muted cl-share-foot">New datasets start private. Switching one off hides its games from players straight away; nothing is deleted.</p>
+    </section>
+  );
+
+  const playersSeeCard = canInvite && tab === 'data' && (
+    <section className="cl-card cl-share-sees">
+      <h2>What players see</h2>
+      <div className="cl-share-stats">
+        <span><strong>{sharedRows.reduce((n, d) => n + d.games, 0)}</strong><small>games</small></span>
+        <span><strong>{sharedRows.length}</strong><small>dataset{sharedRows.length === 1 ? '' : 's'}</small></span>
+        <span><strong>{sharedRows.reduce((n, d) => n + d.scouting, 0)}</strong><small>scouting games</small></span>
+      </div>
+      <p className="cl-muted">Home, Saved Games, Player Data, the GAA Dashboard and Opposition all use only these games.</p>
+    </section>
+  );
+
   const teamsCard = (
     <section className="cl-card cl-teams">
       <h2>Teams</h2>
@@ -352,8 +477,11 @@ export default function ClubPage() {
         </div>
       )}
 
-      <div className={`cl-layout ${canInvite ? '' : 'is-single'}`}>
+      <div className={`cl-layout ${canInvite && !(isPhone && tab === 'data') ? '' : 'is-single'}`}>
         <div className="cl-col-main">
+          {dataBanner}
+          {tab === 'data' && dataCard}
+          {tab === 'data' && isPhone && playersSeeCard}
           {tab === 'members' && (canInvite ? membersCard : viewerCard)}
           {tab === 'teams' && teamsCard}
           {tab === 'teams' && (
@@ -370,8 +498,9 @@ export default function ClubPage() {
           {tab === 'plan' && planCard}
           {tab === 'plan' && historyCard}
         </div>
-        {canInvite && (
+        {canInvite && !(isPhone && tab === 'data') && (
           <div className="cl-col-side">
+            {playersSeeCard}
             {inviteCard}
             {recentCard}
             {tab !== 'plan' && planCard}

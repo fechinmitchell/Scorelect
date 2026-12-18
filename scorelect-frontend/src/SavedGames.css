@@ -335,3 +335,14 @@
 .sg-gametype-btns button.is-scout small { color: #7dd3fc; }
 .sg-gametype-btns button:disabled { opacity: 1; }
 .sg-option > i.is-blue { color: #7dd3fc; }
+
+/* ---------- datasets shared with your club ---------- */
+.sg-badge.is-club { background: rgba(63, 208, 106, 0.15); color: #6ee7a0; }
+.sg-club-link { align-self: flex-start; padding: 4px 0; font-size: 13px; }
+.sg-club-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08); background: var(--sg-card-2); color: #c4c4cc; font-size: 13px; text-align: left;
+}
+.sg-club-row span:first-child { flex: 1; }
+.sg-club-row.is-on { border-color: rgba(63, 208, 106, 0.4); background: rgba(63, 208, 106, 0.08); color: #6ee7a0; }
+.sg-club-change { color: var(--sg-primary-soft); font-weight: 600; }

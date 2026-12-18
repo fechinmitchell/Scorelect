@@ -125,6 +125,10 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
   const club = useClub();
   const viewer = club.isViewer;
   const { scouting } = club;
+  // Owner/analysts in a club: which of your datasets the club can see
+  const clubShared = club.activeClub && !viewer ? (club.activeClub.sharedDatasets || []) : null;
+  const clubName = club.activeClub?.name || 'your club';
+  const openClubData = () => navigate('/club', { state: { tab: 'data' } });
   const scoutingOn = scouting.ourNames.length > 0;
   const typeOf = (g) => classifyGame(g, scouting);
   const [typeFilter, setTypeFilter] = useState('all'); // all | ours | scouting
@@ -639,7 +643,7 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
       <div className={pageClass}>
         <header className="sg-header">{title}</header>
         <section className="sg-card sg-empty">
-          <h2>{viewer ? `${club.activeClub?.name || 'Your club'} hasn't saved any games yet` : `No saved ${selectedSport} games yet`}</h2>
+          <h2>{viewer ? `${club.activeClub?.name || 'Your club'} hasn't shared any games yet` : `No saved ${selectedSport} games yet`}</h2>
           <p>Tag a match on the pitch and save it. It will show up here.</p>
           <button type="button" className="sg-btn sg-btn-primary" onClick={() => navigate('/pitch')}>Tag a match</button>
         </section>
@@ -708,11 +712,13 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
               <span className="sg-dataset-top">
                 <strong>{d.name}</strong>
                 {d.shared && !viewer && <span className="sg-badge">Shared</span>}
+                {clubShared && clubShared.includes(d.name) && <span className="sg-badge is-club">Club</span>}
               </span>
               <span className="sg-muted">{d.games.length} game{d.games.length === 1 ? '' : 's'}{d.latest ? ` · last ${fmtFull(d.latest)}` : ''}</span>
             </button>
           ))}
           <p className="sg-note">Games are added to a dataset when you save a match on the pitch.</p>
+          {clubShared && <button type="button" className="sg-link-btn sg-club-link" onClick={openClubData}>Choose what {clubName} sees</button>}
         </nav>
 
         {current && (
@@ -815,6 +821,12 @@ const SavedGames = ({ userType, onLoadGame, selectedSport }) => {
             </div>
             {!viewer && <button type="button" className="sg-icon-btn" onClick={openDatasetMenu} aria-label="Dataset options">⋯</button>}
           </div>
+          {clubShared && (
+            <button type="button" className={`sg-club-row ${clubShared.includes(current.name) ? 'is-on' : ''}`} onClick={openClubData}>
+              <span>{clubShared.includes(current.name) ? `Shared with ${clubName}` : 'Only you can see this'}</span>
+              <span className="sg-club-change">Change</span>
+            </button>
+          )}
           {isGAA && <button type="button" className="sg-btn sg-btn-primary sg-btn-block" onClick={() => analyse(current.name)}><IconChart />Analyse this dataset</button>}
         </section>
       )}

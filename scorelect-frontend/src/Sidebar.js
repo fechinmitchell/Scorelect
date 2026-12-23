@@ -25,6 +25,7 @@ import {
   FaUsers,
   FaUserShield,
   FaBinoculars,
+  FaDumbbell,
 } from 'react-icons/fa';
 import { useClub } from './components/ClubContext';
 import { initials, ROLE_LABEL } from './components/clubs';
@@ -231,6 +232,7 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
     { key: 'player-data', label: 'Player Data', icon: <FaChartLine />, onClick: () => go('/player-data-gaa'), path: '/player-data-gaa' },
     { key: 'team-data', label: 'Team Data', icon: <FaDatabase />, onClick: () => go('/team-data-gaa'), path: '/team-data-gaa' },
     ...(canSeeScouting ? [{ key: 'opposition', label: 'Opposition', icon: <FaBinoculars />, onClick: () => go('/opposition'), path: '/opposition' }] : []),
+    { key: 'testing', label: 'Testing', icon: <FaDumbbell />, onClick: () => go('/testing'), path: '/testing' },
     { key: 'analysis', label: 'Analysis', icon: <FaChartBar />, onClick: handleAnalysisAccess, path: '/analysis' },
     { key: 'sep-account', separator: 'Account' },
     ...(user ? [{ key: 'club', label: activeClub ? 'Club' : 'Set up a club', icon: <FaUsers />, onClick: () => go(activeClub ? '/club' : '/club/new'), path: '/club' }] : []),

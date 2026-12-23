@@ -8,7 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
-import { GaaPitchMap, GaaPitchLegend, loadMarkerColors, DEFAULT_MARKER_COLORS, MARKER_LABELS } from './components/GAAPitchMap';
+import { GaaPitchMap, GaaPitchLegend, loadMarkerColors, DEFAULT_MARKER_COLORS, MARKER_LABELS } from './components/GaaPitchMap';
 import { PITCH_H, HALF } from './components/gaaData';
 import './HowTo.css';
 

@@ -5,7 +5,7 @@
 // - /testing?view=record         enter results for the whole squad on one date
 // - /testing?view=test           add a test (&test=<id> edits one)
 // - /testing?view=players        add and remove players
-// Saving and all the sums are in components/testingData.js.
+// Saving and all the sums are in TestingData.js.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
@@ -13,36 +13,36 @@ import {
   EMPTY, GROUPS, MEASURES, bestOf, dayNumber, describeChange, formatAverage, formatValue, isBetter, loadTesting,
   monthsAgo, newId, parseValue, playerResults, saveTesting, showDate, squadAverages, testDetail, testLabel,
   testResults, today, usualBetter,
-} from './components/testingData';
+} from './TestingData';
 import './Testing.css';
 
 /* ============================== small pieces ============================== */
 function Change({ test, from, to }) {
   const c = describeChange(test, from, to);
-  return <span className={`tp-change is-${c.tone}`}>{c.text}</span>;
+  return <span className={`sft-change is-${c.tone}`}>{c.text}</span>;
 }
 
 function Choice({ label, options, value, onChange, disabled, help }) {
   return (
-    <div className="tp-field" role="group" aria-label={label}>
-      <span className="tp-label">{label}</span>
-      <div className="tp-choices">
+    <div className="sft-field" role="group" aria-label={label}>
+      <span className="sft-label">{label}</span>
+      <div className="sft-choices">
         {options.map((o) => (
           <button key={o.value} type="button" className={o.value === value ? 'is-on' : ''} aria-pressed={o.value === value} disabled={disabled} onClick={() => onChange(o.value)}>
             {o.label}
           </button>
         ))}
       </div>
-      {help && <span className="tp-help">{help}</span>}
+      {help && <span className="sft-help">{help}</span>}
     </div>
   );
 }
 
 function TestSelect({ tests, value, onChange }) {
   return (
-    <label className="tp-field">
-      <span className="tp-label">Test</span>
-      <select className="tp-input" value={value} onChange={(e) => onChange(e.target.value)}>
+    <label className="sft-field">
+      <span className="sft-label">Test</span>
+      <select className="sft-input" value={value} onChange={(e) => onChange(e.target.value)}>
         {Object.entries(GROUPS).map(([key, g]) => {
           const list = tests.filter((t) => t.group === key);
           return list.length > 0 && (
@@ -58,10 +58,10 @@ function TestSelect({ tests, value, onChange }) {
 
 function Empty({ title, text, button, onClick }) {
   return (
-    <section className="tp-card tp-empty">
+    <section className="sft-card sft-empty">
       <h2>{title}</h2>
       <p>{text}</p>
-      <button type="button" className="tp-btn is-primary" onClick={onClick}>{button}</button>
+      <button type="button" className="sft-btn is-primary" onClick={onClick}>{button}</button>
     </section>
   );
 }
@@ -69,12 +69,12 @@ function Empty({ title, text, button, onClick }) {
 // Asks once more before deleting, without a browser pop-up
 function ConfirmDelete({ label, question, onDelete }) {
   const [asking, setAsking] = useState(false);
-  if (!asking) return <button type="button" className="tp-link is-danger" onClick={() => setAsking(true)}>{label}</button>;
+  if (!asking) return <button type="button" className="sft-link is-danger" onClick={() => setAsking(true)}>{label}</button>;
   return (
-    <div className="tp-confirm" role="alert">
+    <div className="sft-confirm" role="alert">
       <span>{question}</span>
-      <button type="button" className="tp-btn is-danger" onClick={onDelete}>Delete</button>
-      <button type="button" className="tp-btn" onClick={() => setAsking(false)}>Keep</button>
+      <button type="button" className="sft-btn is-danger" onClick={onDelete}>Delete</button>
+      <button type="button" className="sft-btn" onClick={() => setAsking(false)}>Keep</button>
     </div>
   );
 }
@@ -144,7 +144,7 @@ function TrendChart({ test, points, name, squad = [], isPhone, format = formatVa
   const tip = active !== null ? points[active] : null;
 
   return (
-    <svg className="tp-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${name}, ${testLabel(test)}: ${points.map((p) => `${showDate(p.date)} ${format(test, p.value)}`).join(', ')}`} onMouseLeave={() => setActive(null)}>
+    <svg className="sft-chart" viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`${name}, ${testLabel(test)}: ${points.map((p) => `${showDate(p.date)} ${format(test, p.value)}`).join(', ')}`} onMouseLeave={() => setActive(null)}>
       {ticks.map((t) => (
         <g key={t}>
           <path d={`M${box.left} ${y(t)}H${box.right + 12}`} stroke="rgba(255,255,255,.08)" />
@@ -196,7 +196,7 @@ function Spark({ test, results }) {
   });
   const end = pts[pts.length - 1];
   return (
-    <svg width="122" height="28" viewBox="0 0 122 28" aria-hidden="true" className="tp-spark">
+    <svg width="122" height="28" viewBox="0 0 122 28" aria-hidden="true" className="sft-spark">
       <polyline points={pts.map((p) => p.join(',')).join(' ')} fill="none" stroke="#a78bfa" strokeWidth="2" />
       <circle cx={end[0]} cy={end[1]} r="3.5" fill="#a78bfa" />
     </svg>
@@ -241,48 +241,48 @@ function SquadView({ data, test, open, isPhone }) {
     ['Tested', `${tested.length} of ${data.players.length}`, showDate(lastDate)],
   ];
   const status = (r) => {
-    if (!r.latest) return <span className="tp-change is-same">No results</span>;
-    if (!r.current) return <span className="tp-change is-same">{isPhone ? `Last tested ${showDate(r.latest.date, false)}` : 'Not tested'}</span>;
-    return r.before ? <Change test={test} from={r.before.value} to={r.latest.value} /> : <span className="tp-change is-same">First test</span>;
+    if (!r.latest) return <span className="sft-change is-same">No results</span>;
+    if (!r.current) return <span className="sft-change is-same">{isPhone ? `Last tested ${showDate(r.latest.date, false)}` : 'Not tested'}</span>;
+    return r.before ? <Change test={test} from={r.before.value} to={r.latest.value} /> : <span className="sft-change is-same">First test</span>;
   };
 
   return (
-    <div className="tp-stack">
-      <section className="tp-card">
-        <div className="tp-card-head">
+    <div className="sft-stack">
+      <section className="sft-card">
+        <div className="sft-card-head">
           <div>
             <h2>{test.name}</h2>
             <p>{testDetail(test)}</p>
             {test.notes && <p>{test.notes}</p>}
           </div>
-          <button type="button" className="tp-link" onClick={() => open({ view: 'test', test: test.id })}>Edit test</button>
+          <button type="button" className="sft-link" onClick={() => open({ view: 'test', test: test.id })}>Edit test</button>
         </div>
-        <div className="tp-tiles">
+        <div className="sft-tiles">
           {tiles.map(([label, value, note]) => (
             <div key={label}><span>{label}</span><strong>{value}</strong><span>{note}</span></div>
           ))}
         </div>
         <h3>Squad average over time</h3>
-        <p className="tp-note">{upIsBetter(test)}</p>
+        <p className="sft-note">{upIsBetter(test)}</p>
         <TrendChart test={test} points={averages} name="Squad average" isPhone={isPhone} format={formatAverage} />
       </section>
 
-      <section className="tp-card">
+      <section className="sft-card">
         <h3>Players</h3>
         {isPhone ? rows.map((r) => (
-          <button key={r.player.id} type="button" className="tp-player" onClick={() => open({ player: r.player.id, test: test.id })}>
+          <button key={r.player.id} type="button" className="sft-player" onClick={() => open({ player: r.player.id, test: test.id })}>
             <strong>{r.player.name}</strong>
             <span><b>{r.latest ? formatValue(test, r.latest.value) : '–'}</b>{status(r)}</span>
             <i aria-hidden="true">›</i>
           </button>
         )) : (
-          <div className="tp-scroll">
-            <table className="tp-table">
+          <div className="sft-scroll">
+            <table className="sft-table">
               <thead><tr><th scope="col">Player</th><th scope="col">Latest</th><th scope="col">Since last test</th><th scope="col">Personal best</th><th scope="col">Last tested</th><th scope="col">Trend</th></tr></thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.player.id}>
-                    <th scope="row"><button type="button" className="tp-name" onClick={() => open({ player: r.player.id, test: test.id })}>{r.player.name}</button></th>
+                    <th scope="row"><button type="button" className="sft-name" onClick={() => open({ player: r.player.id, test: test.id })}>{r.player.name}</button></th>
                     <td><b>{r.latest ? formatValue(test, r.latest.value) : '–'}</b></td>
                     <td>{status(r)}</td>
                     <td>{r.latest ? formatValue(test, bestOf(test, r.own.map((o) => o.value))) : '–'}</td>
@@ -301,7 +301,7 @@ function SquadView({ data, test, open, isPhone }) {
 
 function TestList({ tests, current, open }) {
   return (
-    <nav className="tp-card tp-tests" aria-label="Tests">
+    <nav className="sft-card sft-tests" aria-label="Tests">
       {Object.entries(GROUPS).map(([key, g]) => {
         const list = tests.filter((t) => t.group === key);
         return list.length > 0 && (
@@ -347,14 +347,14 @@ function HistoryRow({ data, test, result, before, commit, isPhone }) {
     return (
       <tr>
         <td colSpan="4">
-          <div className="tp-edit">
-            <input className="tp-input" type="date" aria-label="Date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
-            <input className="tp-input" aria-label="Result" value={typed} onChange={(e) => setTyped(e.target.value)} />
-            <button type="button" className="tp-btn is-primary" onClick={save}>Save</button>
-            <button type="button" className="tp-btn" onClick={() => setEditing(false)}>Cancel</button>
+          <div className="sft-edit">
+            <input className="sft-input" type="date" aria-label="Date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
+            <input className="sft-input" aria-label="Result" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            <button type="button" className="sft-btn is-primary" onClick={save}>Save</button>
+            <button type="button" className="sft-btn" onClick={() => setEditing(false)}>Cancel</button>
             <ConfirmDelete label="Delete result" question="Delete this result?" onDelete={() => commit({ ...data, results: data.results.filter((r) => r.id !== result.id) })} />
           </div>
-          {error && <p className="tp-error" role="alert">{error}</p>}
+          {error && <p className="sft-error" role="alert">{error}</p>}
         </td>
       </tr>
     );
@@ -363,8 +363,8 @@ function HistoryRow({ data, test, result, before, commit, isPhone }) {
     <tr>
       <th scope="row">{showDate(result.date, !isPhone)}</th>
       <td>{formatValue(test, result.value)}</td>
-      <td>{before ? <Change test={test} from={before.value} to={result.value} /> : <span className="tp-change is-same">First test</span>}</td>
-      <td className="is-right"><button type="button" className="tp-link" onClick={start} aria-label={`Edit ${showDate(result.date)} result`}>Edit</button></td>
+      <td>{before ? <Change test={test} from={before.value} to={result.value} /> : <span className="sft-change is-same">First test</span>}</td>
+      <td className="is-right"><button type="button" className="sft-link" onClick={start} aria-label={`Edit ${showDate(result.date)} result`}>Edit</button></td>
     </tr>
   );
 }
@@ -377,22 +377,22 @@ function PlayerCard({ data, test, player, inRange, commit, isPhone }) {
   const last = shown[shown.length - 1];
   const change = shown.length > 1 ? describeChange(test, first.value, last.value) : null;
   return (
-    <section className="tp-card">
-      <div className="tp-card-head">
+    <section className="sft-card">
+      <div className="sft-card-head">
         <div><h2>{test.name}</h2><p>{testDetail(test)}</p></div>
         {last && (
-          <div className="tp-latest">
+          <div className="sft-latest">
             <strong>{formatValue(test, last.value)}</strong>
-            {change && <span className={`tp-change is-${change.tone}`}>{change.text} since {showDate(first.date, false)}</span>}
+            {change && <span className={`sft-change is-${change.tone}`}>{change.text} since {showDate(first.date, false)}</span>}
           </div>
         )}
       </div>
-      {!last ? <p className="tp-note">No results in these dates.</p> : (
+      {!last ? <p className="sft-note">No results in these dates.</p> : (
         <>
           <TrendChart test={test} points={shown} squad={squad} name={player.name} isPhone={isPhone} />
-          <p className="tp-note">Dashed line: squad average. {upIsBetter(test)}.</p>
-          <table className="tp-table is-history">
-            <thead><tr><th scope="col">Date</th><th scope="col">Result</th><th scope="col">Change</th><th scope="col"><span className="tp-hidden">Edit</span></th></tr></thead>
+          <p className="sft-note">Dashed line: squad average. {upIsBetter(test)}.</p>
+          <table className="sft-table is-history">
+            <thead><tr><th scope="col">Date</th><th scope="col">Result</th><th scope="col">Change</th><th scope="col"><span className="sft-hidden">Edit</span></th></tr></thead>
             <tbody>
               {[...shown].reverse().map((r) => (
                 <HistoryRow key={r.id} data={data} test={test} result={r} before={all[all.indexOf(r) - 1]} commit={commit} isPhone={isPhone} />
@@ -418,18 +418,18 @@ function PlayerView({ data, player, testId, open, commit, isPhone }) {
 
   return (
     <>
-      <header className="tp-head">
-        <div className="tp-title">
-          <button type="button" className="tp-link tp-back" onClick={() => open(testId ? { test: testId } : {})}>← Testing</button>
+      <header className="sft-head">
+        <div className="sft-title">
+          <button type="button" className="sft-link sft-back" onClick={() => open(testId ? { test: testId } : {})}>← Testing</button>
           <h1>{player.name}</h1>
         </div>
-        <label className="tp-field"><span className="tp-label">Player</span>
-          <select className="tp-input" value={player.id} onChange={(e) => open({ player: e.target.value, ...(main ? { test: main.id } : {}) })}>
+        <label className="sft-field"><span className="sft-label">Player</span>
+          <select className="sft-input" value={player.id} onChange={(e) => open({ player: e.target.value, ...(main ? { test: main.id } : {}) })}>
             {data.players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>
-        <label className="tp-field"><span className="tp-label">Dates</span>
-          <select className="tp-input" value={range} onChange={(e) => setRange(e.target.value)}>
+        <label className="sft-field"><span className="sft-label">Dates</span>
+          <select className="sft-input" value={range} onChange={(e) => setRange(e.target.value)}>
             <option value="all">All dates</option>
             <option value="6m">Last 6 months</option>
             {years.map((yr) => <option key={yr} value={yr}>{yr}</option>)}
@@ -440,15 +440,15 @@ function PlayerView({ data, player, testId, open, commit, isPhone }) {
         <Empty title="No results yet" text={`${player.name} has no test results.`} button="Record results" onClick={() => open({ view: 'record' })} />
       ) : (
         <>
-          <div className={`tp-pair ${second ? '' : 'is-single'}`}>
+          <div className={`sft-pair ${second ? '' : 'is-single'}`}>
             {[main, second].filter(Boolean).map((t) => (
               <PlayerCard key={`${t.id}-${player.id}`} data={data} test={t} player={player} inRange={inRange} commit={commit} isPhone={isPhone} />
             ))}
           </div>
           {others.length > 0 && (
             <section>
-              <h2 className="tp-section">Other tests</h2>
-              <div className="tp-others">
+              <h2 className="sft-section">Other tests</h2>
+              <div className="sft-others">
                 {others.map((t) => {
                   const own = playerResults(data, t.id, player.id);
                   const latest = own[own.length - 1];
@@ -456,7 +456,7 @@ function PlayerView({ data, player, testId, open, commit, isPhone }) {
                   return (
                     <button key={t.id} type="button" onClick={() => open({ player: player.id, test: t.id })}>
                       <span>{testLabel(t)}</span><strong>{formatValue(t, latest.value)}</strong>
-                      {before ? <Change test={t} from={before.value} to={latest.value} /> : <span className="tp-change is-same">First test</span>}
+                      {before ? <Change test={t} from={before.value} to={latest.value} /> : <span className="sft-change is-same">First test</span>}
                     </button>
                   );
                 })}
@@ -517,21 +517,21 @@ function RecordView({ data, startTest, open, commit, isPhone }) {
     if (test.unit === 'min:sec' && r.parsed.value !== undefined) setTyped((t) => ({ ...t, [r.player.id]: formatValue(test, r.parsed.value) }));
   };
   const note = (r) => {
-    if (r.parsed.error) return <span className="tp-error">{r.parsed.error}</span>;
-    if (r.removing) return <span className="tp-error">Will be deleted</span>;
-    if (r.parsed.value === undefined) return isPhone ? null : <span className="tp-change is-same">Not tested</span>;
+    if (r.parsed.error) return <span className="sft-error">{r.parsed.error}</span>;
+    if (r.removing) return <span className="sft-error">Will be deleted</span>;
+    if (r.parsed.value === undefined) return isPhone ? null : <span className="sft-change is-same">Not tested</span>;
     return (
       <>
-        {r.before ? <Change test={test} from={r.before.value} to={r.parsed.value} /> : <span className="tp-change is-same">First test</span>}
-        {r.best && <span className="tp-best">Personal best</span>}
-        {r.saved && r.changed && <span className="tp-change is-same">Replaces {formatValue(test, r.saved.value)}</span>}
+        {r.before ? <Change test={test} from={r.before.value} to={r.parsed.value} /> : <span className="sft-change is-same">First test</span>}
+        {r.best && <span className="sft-best">Personal best</span>}
+        {r.saved && r.changed && <span className="sft-change is-same">Replaces {formatValue(test, r.saved.value)}</span>}
       </>
     );
   };
   const input = (r, i) => (
     <input
       ref={(el) => { inputs.current[i] = el; }}
-      className={`tp-input tp-result ${r.parsed.error ? 'is-error' : ''}`}
+      className={`sft-input sft-result ${r.parsed.error ? 'is-error' : ''}`}
       aria-label={`${r.player.name}, ${testLabel(test)}, in ${test.unit}`}
       aria-invalid={Boolean(r.parsed.error)}
       inputMode={test.unit === 'min:sec' || test.unit === 'reps' ? 'numeric' : 'decimal'}
@@ -546,47 +546,47 @@ function RecordView({ data, startTest, open, commit, isPhone }) {
   const last = (r) => (r.before ? formatValue(test, r.before.value) : 'None');
 
   return (
-    <div className="tp-narrow">
-      <header className="tp-title">
-        <button type="button" className="tp-link tp-back" onClick={() => open({ test: test.id })}>← Testing</button>
+    <div className="sft-narrow">
+      <header className="sft-title">
+        <button type="button" className="sft-link sft-back" onClick={() => open({ test: test.id })}>← Testing</button>
         <h1>Record results</h1>
       </header>
-      <section className="tp-card tp-when">
+      <section className="sft-card sft-when">
         <TestSelect tests={data.tests} value={test.id} onChange={(next) => { setTestId(next); setTyped({}); }} />
-        <label className="tp-field"><span className="tp-label">Test date</span>
-          <input className="tp-input" type="date" value={date} max={today()} onChange={(e) => changeDate(e.target.value)} />
-          {badDate && <span className="tp-error">Choose a date that is not in the future</span>}
+        <label className="sft-field"><span className="sft-label">Test date</span>
+          <input className="sft-input" type="date" value={date} max={today()} onChange={(e) => changeDate(e.target.value)} />
+          {badDate && <span className="sft-error">Choose a date that is not in the future</span>}
         </label>
       </section>
-      <section className="tp-card">
-        <p className="tp-intro">
+      <section className="sft-card">
+        <p className="sft-intro">
           {test.unit === 'min:sec' && 'Type 453 for 4:53. '}Leave a player blank if they were not tested.
         </p>
         {isPhone ? rows.map((r, i) => (
-          <div key={r.player.id} className="tp-entry">
+          <div key={r.player.id} className="sft-entry">
             <div><strong>{r.player.name}</strong><span>Last: {last(r)}</span></div>
-            <div className="tp-entry-note">{note(r)}</div>
+            <div className="sft-entry-note">{note(r)}</div>
             {input(r, i)}
           </div>
         )) : (
-          <table className="tp-table">
+          <table className="sft-table">
             <thead><tr><th scope="col">Player</th><th scope="col">Last result</th><th scope="col">New result</th><th scope="col">Since last test</th></tr></thead>
             <tbody>
               {rows.map((r, i) => (
                 <tr key={r.player.id}>
                   <th scope="row">{r.player.name}</th>
                   <td>{last(r)}</td>
-                  <td><span className="tp-with-unit">{input(r, i)}{test.unit}</span></td>
-                  <td><span className="tp-notes">{note(r)}</span></td>
+                  <td><span className="sft-with-unit">{input(r, i)}{test.unit}</span></td>
+                  <td><span className="sft-notes">{note(r)}</span></td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
       </section>
-      <div className="tp-save">
+      <div className="sft-save">
         <span>{hasErrors ? 'Fix the results marked in red' : `${filled} of ${rows.length} players entered`}</span>
-        <button type="button" className="tp-btn is-primary" disabled={saving || hasErrors || badDate || changes.length === 0} onClick={save}>
+        <button type="button" className="sft-btn is-primary" disabled={saving || hasErrors || badDate || changes.length === 0} onClick={save}>
           {changes.length === 0 ? 'Save results' : `Save ${changes.length} ${changes.length === 1 ? 'result' : 'results'}`}
         </button>
       </div>
@@ -631,15 +631,15 @@ function TestForm({ data, editing, open, commit }) {
   const cancel = () => open(editing ? { test: editing.id } : {});
 
   return (
-    <form className="tp-narrow is-form" onSubmit={save} noValidate>
-      <header className="tp-title">
-        <button type="button" className="tp-link tp-back" onClick={cancel}>← Testing</button>
+    <form className="sft-narrow is-form" onSubmit={save} noValidate>
+      <header className="sft-title">
+        <button type="button" className="sft-link sft-back" onClick={cancel}>← Testing</button>
         <h1>{editing ? 'Edit test' : 'Add a test'}</h1>
       </header>
-      {locked && <p className="tp-intro">This test has results, so you can change its name and notes but not how it is measured.</p>}
+      {locked && <p className="sft-intro">This test has results, so you can change its name and notes but not how it is measured.</p>}
       <Choice label="Type of test" disabled={locked} value={form.group} options={Object.entries(GROUPS).map(([value, g]) => ({ value, label: g.label }))} onChange={(group) => setMeasure(group, GROUPS[group].measures[0])} />
-      <label className="tp-field"><span className="tp-label">{form.group === 'strength' ? 'Exercise' : 'Test name'}</span>
-        <input className="tp-input" value={form.name} maxLength={60} placeholder={form.group === 'strength' ? 'Bench press' : 'Bronco'} onChange={(e) => set({ name: e.target.value })} />
+      <label className="sft-field"><span className="sft-label">{form.group === 'strength' ? 'Exercise' : 'Test name'}</span>
+        <input className="sft-input" value={form.name} maxLength={60} placeholder={form.group === 'strength' ? 'Bench press' : 'Bronco'} onChange={(e) => set({ name: e.target.value })} />
       </label>
       <Choice label="What do you record?" disabled={locked} value={form.measure} options={GROUPS[form.group].measures.map((m) => ({ value: m, label: MEASURES[m].label }))} onChange={(m) => setMeasure(form.group, m)} />
       {form.measure === 'weight' && (
@@ -653,8 +653,8 @@ function TestForm({ data, editing, open, commit }) {
         />
       )}
       {form.measure === 'weight' && otherReps && (
-        <label className="tp-field"><span className="tp-label">Number of reps</span>
-          <input className="tp-input" inputMode="numeric" disabled={locked} value={form.reps} onChange={(e) => set({ reps: e.target.value })} />
+        <label className="sft-field"><span className="sft-label">Number of reps</span>
+          <input className="sft-input" inputMode="numeric" disabled={locked} value={form.reps} onChange={(e) => set({ reps: e.target.value })} />
         </label>
       )}
       {units.length > 1 && <Choice label={form.measure === 'time' ? 'Time format' : 'Unit'} disabled={locked} value={form.unit} options={units.map((u) => ({ value: u, label: u }))} onChange={(unit) => set({ unit })} />}
@@ -666,13 +666,13 @@ function TestForm({ data, editing, open, commit }) {
         onChange={(better) => set({ better })}
         help={form.measure === 'time' ? (form.better === 'lower' ? 'A faster time counts as an improvement.' : 'A longer time counts as an improvement.') : null}
       />
-      <label className="tp-field"><span className="tp-label">How it is run (optional)</span>
-        <input className="tp-input" value={form.notes} maxLength={200} onChange={(e) => set({ notes: e.target.value })} />
+      <label className="sft-field"><span className="sft-label">How it is run (optional)</span>
+        <input className="sft-input" value={form.notes} maxLength={200} onChange={(e) => set({ notes: e.target.value })} />
       </label>
-      {error && <p className="tp-error" role="alert">{error}</p>}
-      <div className="tp-actions">
-        <button type="button" className="tp-btn" onClick={cancel}>Cancel</button>
-        <button type="submit" className="tp-btn is-primary">Save test</button>
+      {error && <p className="sft-error" role="alert">{error}</p>}
+      <div className="sft-actions">
+        <button type="button" className="sft-btn" onClick={cancel}>Cancel</button>
+        <button type="submit" className="sft-btn is-primary">Save test</button>
       </div>
       {editing && <ConfirmDelete label="Delete this test" question={`Delete ${testLabel(editing)}${count ? ` and its ${count} ${count === 1 ? 'result' : 'results'}` : ''}? This cannot be undone.`} onDelete={remove} />}
     </form>
@@ -698,26 +698,26 @@ function PlayersView({ data, open, commit }) {
     setMessage(`${fresh.length} ${fresh.length === 1 ? 'player' : 'players'} added${repeats ? `, ${repeats} already in the list` : ''}.`);
   };
   return (
-    <div className="tp-narrow is-form">
-      <header className="tp-title">
-        <button type="button" className="tp-link tp-back" onClick={() => open({})}>← Testing</button>
+    <div className="sft-narrow is-form">
+      <header className="sft-title">
+        <button type="button" className="sft-link sft-back" onClick={() => open({})}>← Testing</button>
         <h1>Players</h1>
       </header>
-      <label className="tp-field"><span className="tp-label">Add players</span>
-        <textarea className="tp-input" rows="6" value={list} placeholder={'C. Nolan\nD. Ferris\nS. Keane'} onChange={(e) => { setList(e.target.value); setMessage(''); }} />
-        <span className="tp-help">Type or paste one player per line. Jersey numbers are removed.</span>
+      <label className="sft-field"><span className="sft-label">Add players</span>
+        <textarea className="sft-input" rows="6" value={list} placeholder={'C. Nolan\nD. Ferris\nS. Keane'} onChange={(e) => { setList(e.target.value); setMessage(''); }} />
+        <span className="sft-help">Type or paste one player per line. Jersey numbers are removed.</span>
       </label>
-      <div className="tp-actions">
-        <button type="button" className="tp-btn is-primary" disabled={!list.trim()} onClick={add}>Add players</button>
+      <div className="sft-actions">
+        <button type="button" className="sft-btn is-primary" disabled={!list.trim()} onClick={add}>Add players</button>
       </div>
-      {message && <p className="tp-intro" role="status">{message}</p>}
+      {message && <p className="sft-intro" role="status">{message}</p>}
       {data.players.length > 0 && (
-        <section className="tp-card">
+        <section className="sft-card">
           <h2>{data.players.length} {data.players.length === 1 ? 'player' : 'players'}</h2>
           {data.players.map((p) => {
             const count = data.results.filter((r) => r.playerId === p.id).length;
             return (
-              <div key={p.id} className="tp-roster">
+              <div key={p.id} className="sft-roster">
                 <strong>{p.name}</strong>
                 <ConfirmDelete
                   label="Delete"
@@ -730,7 +730,7 @@ function PlayersView({ data, open, commit }) {
         </section>
       )}
       {data.players.length > 0 && data.tests.length === 0 && (
-        <button type="button" className="tp-btn is-primary" onClick={() => open({ view: 'test' })}>Next: add a test</button>
+        <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'test' })}>Next: add a test</button>
       )}
     </div>
   );
@@ -778,8 +778,8 @@ export default function Testing() {
   const needsPlayers = data.players.length === 0;
 
   let body;
-  if (state === 'loading') body = <p className="tp-intro" role="status">Loading results…</p>;
-  else if (state === 'failed') body = <p className="tp-error" role="alert">Your test results could not be loaded. Refresh the page to try again.</p>;
+  if (state === 'loading') body = <p className="sft-intro" role="status">Loading results…</p>;
+  else if (state === 'failed') body = <p className="sft-error" role="alert">Your test results could not be loaded. Refresh the page to try again.</p>;
   else if (view === 'players') body = <PlayersView data={data} open={open} commit={commit} />;
   else if (view === 'test') body = <TestForm key={picked ? picked.id : 'new'} data={data} editing={picked} open={open} commit={commit} />;
   else if (view === 'record' && test && !needsPlayers) body = <RecordView data={data} startTest={test} open={open} commit={commit} isPhone={isPhone} />;
@@ -788,18 +788,18 @@ export default function Testing() {
     const ready = test && !needsPlayers;
     body = (
       <>
-        <header className="tp-head">
-          <div className="tp-title is-main"><h1>Testing</h1>{!isPhone && <p>Strength and fitness results for your squad</p>}</div>
-          <div className="tp-buttons">
-            <button type="button" className="tp-btn" onClick={() => open({ view: 'players' })}>Players</button>
-            <button type="button" className="tp-btn" onClick={() => open({ view: 'test' })}>Add a test</button>
-            {ready && <button type="button" className="tp-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
+        <header className="sft-head">
+          <div className="sft-title is-main"><h1>Testing</h1>{!isPhone && <p>Strength and fitness results for your squad</p>}</div>
+          <div className="sft-buttons">
+            <button type="button" className="sft-btn" onClick={() => open({ view: 'players' })}>Players</button>
+            <button type="button" className="sft-btn" onClick={() => open({ view: 'test' })}>Add a test</button>
+            {ready && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
           </div>
         </header>
         {needsPlayers && <Empty title="Add your players" text="Paste your squad once, then record results for everyone in one list." button="Add players" onClick={() => open({ view: 'players' })} />}
         {!needsPlayers && !test && <Empty title="Add your first test" text="For example, bench press as a 3 rep max, or the Bronco as a time." button="Add a test" onClick={() => open({ view: 'test' })} />}
         {ready && (
-          <div className="tp-main">
+          <div className="sft-main">
             {isPhone ? <TestSelect tests={data.tests} value={test.id} onChange={(id) => open({ test: id })} /> : <TestList tests={data.tests} current={test.id} open={open} />}
             <SquadView key={test.id} data={data} test={test} open={open} isPhone={isPhone} />
           </div>
@@ -809,9 +809,9 @@ export default function Testing() {
   }
 
   return (
-    <main className={`tp-page ${isPhone ? 'is-phone' : ''}`}>
-      <div className="tp-wrap">
-        {saveError && <p className="tp-error tp-banner" role="alert">That change was not saved. Check your connection and try again.</p>}
+    <main className={`sft-page ${isPhone ? 'is-phone' : ''}`}>
+      <div className="sft-wrap">
+        {saveError && <p className="sft-error sft-banner" role="alert">That change was not saved. Check your connection and try again.</p>}
         {body}
       </div>
     </main>

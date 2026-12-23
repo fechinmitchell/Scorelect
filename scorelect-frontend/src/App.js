@@ -16,6 +16,7 @@ import Sidebar from './Sidebar';
 import Upgrade from './Upgrade';
 import Profile from './Profile';
 import HowTo from './HowTo';
+import Testing from './Testing';
 import SavedGames from './SavedGames';
 import Success from './Success';
 import Cancel from './Cancel';
@@ -239,6 +240,7 @@ const App = () => {
                   <Route path="/success" element={<Success setUserRole={setUserRole} />} />
                   <Route path="/cancel" element={<Cancel />} />
                   <Route path="/howto" element={<HowTo />} />
+                  <Route path="/testing" element={<Testing />} />
                   <Route path="/sports-datahub" element={<SportsDataHub />} />
                   <Route path="/publish-dataset" element={<PublishDataset />} />
                   <Route path="/training/*" element={<Training selectedSport={selectedSport} onSportChange={handleSportChange} />} />

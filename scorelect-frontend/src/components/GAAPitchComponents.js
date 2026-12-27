@@ -1,6 +1,7 @@
 import React from 'react';
 import { Layer, Group, Rect, Line, Arc, Text, Circle } from 'react-konva';
 import PropTypes from 'prop-types';
+import { evaluateShot } from './shotScoring';
 
 // Utility Functions (unchanged)
 // In GAAPitchComponents.js, update this function:
@@ -18,7 +19,6 @@ export const translateShotToOneSide = (shot, halfLineX, goalX, goalY) => {
   const x = parseFloat(shot.x) || 0;
   const y = parseFloat(shot.y) || 0;
 
-  console.log('raw x:', shot.x, 'parsed:', parseFloat(shot.x), 'raw y:', shot.y, 'parsed:', parseFloat(shot.y));
   
   // Determine which side the shot is from based on X position
   const isLeftSide = x <= halfLineX;
@@ -223,7 +223,9 @@ export function renderOneSidePitchShots({
         const shotX = translated.x * xScale;
         const shotY = translated.y * yScale;
         const baseRadius = 5;
-        const radius = baseRadius + (translated.xPoints ? translated.xPoints * 0.5 : 0);
+        // Sized by the current model, not any xPoints saved with the shot
+        const ev = evaluateShot(shot);
+        const radius = baseRadius + (ev.xP + ev.xG * 3) * 0.5;
 
         // Use renderType directly from shot (set in GAAAnalysisDashboard)
         const renderType = shot.renderType || 'miss';

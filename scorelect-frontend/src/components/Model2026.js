@@ -2,144 +2,131 @@
 // -----------------------------------------------------------------------------
 // Client-side GAA xP (points) and xG (goals) model.
 //
-// This replaces the old distance-bucket lookup with the fitted logistic-regression
-// models trained in Python (train_export.py). The coefficients + scaler params live
-// in ./gaa_model_coefficients.json, which is imported at build time.
+// The coefficients in ./gaa_model_coefficients.json are written by
+// train_model.py. engineerFeatures() below MUST stay in step with
+// train_model.py::engineer. After changing either one, run:
+//   python train_model.py gaa_shots_clean.json --check Model2026.js
 //
-// The feature engineering here MUST stay in sync with train_export.py::engineer_row.
-// It has been validated to reproduce scikit-learn's predictions to 6 decimal places.
-//
-// Public API is unchanged so existing imports keep working:
+// Public API (unchanged):
 //   useCalibrationModel()  -> { calibrationModel, loading }
-//   calculateXP(shot, distanceMeters, calibrationModel) -> number in [0,1]
-//   calculateXG(shot, distanceMeters, calibrationModel) -> number in [0,1]
+//   calculateXP(shot)      -> chance of scoring a point attempt, 0 to 1
+//   calculateXG(shot)      -> chance of scoring a goal attempt, 0 to 1
+// The old distanceMeters and calibrationModel arguments are ignored, so existing
+// calls still work. Saved xPoints / xGoals on a shot are also ignored: they may
+// come from an older model.
 //
-// NOTE: distanceMeters is now IGNORED (kept only for signature compatibility) —
-// the model recomputes distance internally from x/y so that angle, side, etc. are
-// all consistent. You can pass null.
+// Optional shot fields:
+//   level          'county' or 'club'. If missing, worked out from shot.team.
+//   windDirection  'with', 'against' or 'across', for the team taking the shot.
+//   windStrength   0 to 3. Missing wind counts as no wind; 'across' has no effect.
 // -----------------------------------------------------------------------------
 
 import MODEL from './gaa_model_coefficients.json';
 
-const { midlineX, goalX, goalY, positionLevels, footLevels, pointFromPlay } = MODEL.meta;
+const { midlineX, goalX, goalY, goalWidth, fromPlay, countyTeams } = MODEL.meta;
 
-// ---- Feature engineering (mirrors train_export.py exactly) -------------------
+const clean = (value) => String(value ?? '').trim().toLowerCase();
+const flag = (condition) => (condition ? 1 : 0);
+const degrees = (radians) => (radians * 180) / Math.PI;
 
-function pressureToValue(p) {
-  const s = String(p).trim().toLowerCase();
-  const map = { y: 1, yes: 1, n: 0, no: 0, '0': 0, '1': 1, '2': 2 };
-  if (s in map) return map[s];
-  const f = parseFloat(p);
-  return isNaN(f) ? 0 : f;
+const isPenalty = (shot) => clean(shot?.action).startsWith('pen');
+
+export function isGoalAttempt(shot) {
+  return isPenalty(shot) || clean(shot?.action).includes('goal');
 }
 
-function isPreferableSide(standY, foot) {
-  foot = String(foot).trim().toLowerCase();
-  let side = 'center';
-  if (standY < goalY) side = 'left';
-  else if (standY > goalY) side = 'right';
-  if ((side === 'left' && foot === 'right') ||
-      (side === 'right' && foot === 'left') ||
-      (side === 'right' && foot === 'hand') ||
-      (side === 'left' && foot === 'hand')) return 1;
-  return 0;
+function pressureValue(pressure) {
+  const p = clean(pressure);
+  if (p === 'y' || p === 'yes') return 1;
+  return parseFloat(p) || 0;
 }
+
+function isClub(shot) {
+  const level = clean(shot.level);
+  if (level) return level === 'club';
+  const team = clean(shot.team);
+  return team !== '' && !countyTeams.includes(team);
+}
+
+// +3 (strong wind behind) to -3 (strong wind against).
+function windValue(shot) {
+  const sign = { with: 1, against: -1 }[clean(shot.windDirection)] || 0;
+  const strength = Math.min(Math.max(parseFloat(shot.windStrength) || 0, 0), 3);
+  return sign * strength;
+}
+
+// ---- Features (mirrors train_model.py::engineer) -----------------------------
 
 function engineerFeatures(shot) {
-  const x = parseFloat(shot.x) || 0;
-  const yRaw = parseFloat(shot.y) || 0;
-
-  // Flip y once, then standardise onto one side of the pitch (attacking right goal).
-  const y = 2 * goalY - yRaw;
-  let standX, standY;
+  // Flip y once, then rotate shots at the left-hand goal so all attack goalX.
+  let x = parseFloat(shot.x) || 0;
+  let y = 2 * goalY - (parseFloat(shot.y) || 0);
   if (x <= midlineX) {
-    standX = 2 * midlineX - x;
-    standY = 2 * goalY - y;
-  } else {
-    standX = x;
-    standY = y;
+    x = 2 * midlineX - x;
+    y = 2 * goalY - y;
   }
+  const dx = goalX - x;
+  const dy = Math.abs(goalY - y);
 
-  const shotDistance = Math.sqrt((standX - goalX) ** 2 + (standY - goalY) ** 2);
-  const shotAngle = Math.atan2(goalY - standY, goalX - standX) * 180 / Math.PI;
-
-  const action = String(shot.action || '').toLowerCase().trim();
-  const foot = String(shot.foot || '').toLowerCase().trim();
-  let position = String(shot.position || '').toLowerCase().trim();
+  const foot = clean(shot.foot);
+  let position = clean(shot.position);
   if (position === 'midfield') position = 'midfielder';
 
-  const isGoalAttempt = action.includes('goal') || action.includes('pen miss');
-  let placedBall;
-  if (isGoalAttempt) placedBall = (action === 'goal' || action === 'goal miss') ? 0 : 1;
-  else placedBall = pointFromPlay.includes(action) ? 0 : 1;
+  const distance = Math.hypot(dx, dy);
+  const angle = degrees(Math.atan2(dy, dx)); // 0 = straight in front, same for both sides
+  const placed = flag(!isGoalAttempt(shot) && !fromPlay.includes(clean(shot.action)));
+  const pressure = placed ? 0 : pressureValue(shot.pressure);
+  const preferred = flag((y < goalY && foot === 'right') || (y > goalY && foot === 'left'));
 
-  const f = {
-    Preferred_Side: isPreferableSide(standY, foot),
-    pressure_Value: pressureToValue(shot.pressure),
-    Shot_Angle: shotAngle,
-    Shot_Distance: Math.round(shotDistance * 10000) / 10000,
-    Placed_Ball: placedBall,
+  return {
+    distance,
+    angle,
+    goal_view: degrees(Math.atan2(dy + goalWidth / 2, dx) - Math.atan2(dy - goalWidth / 2, dx)),
+    pressure,
+    placed,
+    club: flag(isClub(shot)),
+    pos_forward: flag(position === 'forward'),
+    pos_goalkeeper: flag(position === 'goalkeeper'),
+    pos_midfielder: flag(position === 'midfielder'),
+    foot_left: flag(foot === 'left'),
+    foot_right: flag(foot === 'right'),
+    hand: flag(foot === 'hand'),
+    preferred_side_play: preferred * (1 - placed),
+    preferred_side_placed: preferred * placed,
+    angle_x_distance: angle * distance,
+    pressure_x_distance: pressure * distance,
+    placed_x_distance: placed * distance,
+    placed_x_angle: placed * angle,
+    wind_x_distance: windValue(shot) * distance,
   };
-  positionLevels.forEach((l) => { f[`pos_${l}`] = position === l ? 1 : 0; });
-  footLevels.forEach((l) => { f[`foot_${l}`] = foot === l ? 1 : 0; });
-
-  f.angle_x_distance = f.Shot_Angle * f.Shot_Distance;
-  f.pressure_x_distance = f.pressure_Value * f.Shot_Distance;
-  f.preferred_x_angle = f.Preferred_Side * f.Shot_Angle;
-  f.placed_x_distance = f.Placed_Ball * f.Shot_Distance;
-
-  f._isGoalAttempt = isGoalAttempt;
-  f._action = action;
-  return f;
 }
 
-function evalLogistic(model, f) {
-  const cols = model.features;
-  let logit = model.intercept;
-  for (let i = 0; i < cols.length; i++) {
-    const raw = f[cols[i]];
-    const z = (raw - model.mean[i]) / model.scale[i];
-    logit += z * model.coef[i];
-  }
+function predict(model, features) {
+  const logit = model.features.reduce(
+    (sum, name, i) => sum + ((features[name] - model.mean[i]) / model.scale[i]) * model.coef[i],
+    model.intercept
+  );
   return 1 / (1 + Math.exp(-logit));
 }
 
 // ---- Public API --------------------------------------------------------------
 
-// The model is now static (bundled JSON), so there's nothing async to load.
-// We keep the hook shape for backward compatibility: components can still do
-//   const { calibrationModel } = useCalibrationModel();
-// and pass calibrationModel through to calculateXP/XG (it's ignored internally).
+// The model is bundled, so nothing loads. The hook shape is kept for existing components.
 export function useCalibrationModel() {
   return { calibrationModel: MODEL, loading: false };
 }
 
-// Expected points for a non-goal attempt.
-// Falls back to a stored xPoints if the shot already carries a valid one.
-export function calculateXP(shot /*, distanceMeters, calibrationModel */) {
-  if (shot && shot.xPoints !== undefined && shot.xPoints !== null) {
-    const existing = parseFloat(shot.xPoints);
-    if (!isNaN(existing) && existing >= 0 && existing <= 1) return existing;
-  }
-  const f = engineerFeatures(shot || {});
-  return evalLogistic(MODEL.points, f);
+export function calculateXP(shot) {
+  return predict(MODEL.points, engineerFeatures(shot || {}));
 }
 
-// Expected goals for a goal attempt.
-// Penalties use the fixed value from training; otherwise the goals model.
-export function calculateXG(shot /*, distanceMeters, calibrationModel */) {
-  if (shot && shot.xGoals !== undefined && shot.xGoals !== null) {
-    const existing = parseFloat(shot.xGoals);
-    if (!isNaN(existing) && existing >= 0 && existing <= 1) return existing;
-  }
-  const action = String((shot && shot.action) || '').toLowerCase().trim();
-  if (action === 'penalty' || action === 'penalty goal') return MODEL.penaltyXG;
-
-  const f = engineerFeatures(shot || {});
-  return evalLogistic(MODEL.goals, f);
+// Every penalty gets the same fixed value, whether scored or missed.
+export function calculateXG(shot) {
+  if (isPenalty(shot)) return MODEL.penaltyXG;
+  return predict(MODEL.goals, engineerFeatures(shot || {}));
 }
 
-// Optional convenience: engineer features without predicting (handy for debugging).
+// Handy for debugging.
 export function _engineerFeatures(shot) {
-  return engineerFeatures(shot);
+  return engineerFeatures(shot || {});
 }

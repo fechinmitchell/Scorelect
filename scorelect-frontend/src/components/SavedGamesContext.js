@@ -85,13 +85,12 @@ export const SavedGamesProvider = ({ children }) => {
     setFetchError(null);
 
     // Create new abort controller
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     
     // Set a timeout for the request (30 seconds)
     const timeoutId = setTimeout(() => {
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
+      controller.abort();
     }, 30000);
 
     try {
@@ -109,7 +108,7 @@ export const SavedGamesProvider = ({ children }) => {
           uid: user.uid,
           includeGameData: false  // CRITICAL: Only fetch metadata
         }),
-        signal: abortControllerRef.current.signal
+        signal: controller.signal
       });
 
       clearTimeout(timeoutId);
@@ -166,6 +165,9 @@ export const SavedGamesProvider = ({ children }) => {
       
     } catch (error) {
       clearTimeout(timeoutId);
+
+      // A newer request has replaced this one, so leave the page to that one
+      if (abortControllerRef.current !== controller) return;
       
       if (error.name === 'AbortError') {
         console.log('SavedGamesContext: Fetch aborted (timeout or cancelled)');
@@ -179,7 +181,7 @@ export const SavedGamesProvider = ({ children }) => {
       setDatasets({});
       setLoading(false);
     } finally {
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
     }
   }, [auth]);
 
@@ -262,9 +264,11 @@ export const SavedGamesProvider = ({ children }) => {
   }, [auth]);
 
   /**
-   * Clear game cache (useful after updates/deletes)
+   * Clear game cache (useful after updates/deletes). Also forgets the list of games,
+   * so the next fetchSavedGames() gets the up-to-date list from the server.
    */
   const clearGameCache = useCallback((gameId = null) => {
+    cache.clear();
     if (gameId) {
       gameDataCache.delete(gameId);
     } else {

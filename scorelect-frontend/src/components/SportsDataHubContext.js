@@ -1,9 +1,36 @@
 // src/components/SportsDataHubContext.js
 
-import React, { createContext, useState, useEffect } from 'react';
-import Swal from 'sweetalert2';
+import React, { createContext, useState, useEffect, useRef } from 'react';
 import { getAuth } from 'firebase/auth';
 import { getFirestore, doc, getDoc } from 'firebase/firestore';
+
+const RETRY_DELAYS = [2000, 5000]; // wait this long before the 2nd and 3rd tries
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// The server can send NaN or Infinity, which are not valid JSON (same fix as SavedGamesContext)
+async function parseJSONNoNaN(response) {
+  const text = await response.text();
+  return JSON.parse(text.replace(/\bNaN\b/g, 'null').replace(/\bInfinity\b/g, '999999999'));
+}
+
+// The server may still be waking up, so try again quietly before giving up
+async function getPublishedDatasets(url) {
+  for (let attempt = 0; ; attempt += 1) {
+    let canRetry = true;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        canRetry = response.status >= 500 || response.status === 429;
+        throw new Error(`Failed to fetch published datasets (${response.status}).`);
+      }
+      const data = await parseJSONNoNaN(response);
+      return Array.isArray(data.datasets) ? data.datasets : [];
+    } catch (error) {
+      if (!canRetry || attempt >= RETRY_DELAYS.length) throw error;
+      await wait(RETRY_DELAYS[attempt]);
+    }
+  }
+}
 
 /**
  * SportsDataHubContext
@@ -32,6 +59,8 @@ export const SportsDataHubProvider = ({ children }) => {
   const [loadingOperations, setLoadingOperations] = useState({});
   const [userHasAccess, setUserHasAccess] = useState(false);
   
+  const latestRequest = useRef(0); // only the newest request may update the page
+
   const auth = getAuth();
   const db = getFirestore();
 
@@ -85,8 +114,13 @@ export const SportsDataHubProvider = ({ children }) => {
   /**
    * Fetches all published datasets from the backend.
    * Now includes permission checking before displaying datasets.
+   * If it fails, pages that show published datasets can use fetchError. There is no pop-up,
+   * because this runs on every page and a user's own games load separately.
    */
   const fetchPublishedDatasets = async () => {
+    latestRequest.current += 1;
+    const request = latestRequest.current;
+    const isOld = () => request !== latestRequest.current;
     setLoading(true);
     setFetchError(null);
     
@@ -106,6 +140,7 @@ export const SportsDataHubProvider = ({ children }) => {
       
       // Check if user has access
       const hasAccess = await checkUserAccess(userType);
+      if (isOld()) return;
       setUserHasAccess(hasAccess);
       
       if (!hasAccess) {
@@ -117,29 +152,17 @@ export const SportsDataHubProvider = ({ children }) => {
       }
       
       // Continue with fetching datasets since user has access
-      const response = await fetch(`${apiUrl}/published-datasets`, {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch published datasets.');
-      }
-
-      const data = await response.json();
-      setDatasets(data.datasets);
-      filterDatasets(data.datasets, searchTerm, selectedSport);
+      const published = await getPublishedDatasets(`${apiUrl}/published-datasets`);
+      if (isOld()) return;
+      setDatasets(published);
       setFetchError(null);
     } catch (error) {
       console.error('Error fetching published datasets:', error);
-      setFetchError(error.message || 'Failed to fetch datasets.');
-      Swal.fire('Error', 'Failed to load datasets.', 'error');
-      setDatasets([]);
-      setFilteredDatasets([]);
+      if (isOld()) return;
+      // Anything already loaded stays on the page
+      setFetchError('Published datasets could not be loaded. Please try again later.');
     } finally {
-      setLoading(false);
+      if (!isOld()) setLoading(false);
     }
   };
   
@@ -174,7 +197,10 @@ export const SportsDataHubProvider = ({ children }) => {
       fetchPublishedDatasets();
     });
     
-    return () => unsubscribe();
+    return () => {
+      latestRequest.current += 1; // ignore anything still loading
+      unsubscribe();
+    };
   }, []);
 
   // Update filtered datasets when search term or selected sport changes

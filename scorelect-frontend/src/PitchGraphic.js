@@ -17,6 +17,7 @@ import { useCalibrationModel } from './components/Model2026';
 import { evaluateShot } from './components/shotScoring';
 import { onSnapshot } from 'firebase/firestore'; // Add this import
 import { GameContext } from './GameContext'; // Import GameContext
+import { SavedGamesContext } from './components/SavedGamesContext';
 import { Rnd } from 'react-rnd';
 import { utils, writeFile } from 'xlsx';
 import { saveAs } from 'file-saver';
@@ -101,6 +102,7 @@ const PitchGraphic = () => {
   const [team1, setTeam1] = useState('');
   const [team2, setTeam2] = useState('');
   const { loadedCoords } = useContext(GameContext); // Access loadedCoords from context
+  const { clearGameCache, fetchSavedGames } = useContext(SavedGamesContext) || {};
 
 
   const pitchWidth = 145;
@@ -256,6 +258,66 @@ const PitchGraphic = () => {
   const [currentHalf, setCurrentHalf] = useState('1');
   const [halfFilter, setHalfFilter] = useState('current'); // 'current' | 'all'
   const HALVES = ['1', '2', 'ET1', 'ET2'];
+
+  // ---------- Wind ----------
+  // One entry per half: { behind: '1' | '2' | 'across' | 'none', strength: 0-3 }, where '1' and
+  // '2' are team 1 and team 2. null means the analyst cleared it. Each shot stores the wind for
+  // the team that took it, which is what the xP model in Model2026.js reads.
+  const [windByHalf, setWindByHalf] = useState({});
+  const NEXT_HALF = { '1': '2', ET1: 'ET2' };
+  const isPass = (c) => !!(c.from && c.to);
+
+  const reverseWind = (w) => {
+    if (!w) return null;
+    return { ...w, behind: w.behind === '1' ? '2' : w.behind === '2' ? '1' : w.behind };
+  };
+
+  // Wind already stored on this half's shots (e.g. a saved game that has been loaded)
+  const windFromShots = (half) => {
+    for (const c of coords) {
+      if (isPass(c) || String(c.half || '1') !== half || c.windStrength === undefined || c.windStrength === null) continue;
+      const strength = Number(c.windStrength);
+      if (c.windDirection === 'across') return { behind: 'across', strength };
+      if (!c.windDirection) return { behind: 'none', strength: 0 };
+      const team = c.team && c.team === team1 ? '1' : c.team && c.team === team2 ? '2' : null;
+      if (team) return c.windDirection === 'with' ? { behind: team, strength } : reverseWind({ behind: team, strength });
+    }
+    return null;
+  };
+
+  // What the analyst set, else what the shots say, else the previous half reversed
+  const windFor = (half) => {
+    if (half in windByHalf) return windByHalf[half];
+    const previous = Object.keys(NEXT_HALF).find((h) => NEXT_HALF[h] === half);
+    return windFromShots(half) || (previous ? reverseWind(windFor(previous)) : null);
+  };
+
+  const withWind = (shot, wind) => {
+    if (isPass(shot)) return shot;
+    const blank = { ...shot, windDirection: null, windStrength: null };
+    if (!wind) return blank;
+    if (wind.behind === 'none') return { ...blank, windStrength: 0 };
+    if (wind.behind === 'across') return { ...blank, windDirection: 'across', windStrength: wind.strength };
+    const team = shot.team && shot.team === team1 ? '1' : shot.team && shot.team === team2 ? '2' : null;
+    if (!team) return blank;
+    return { ...blank, windDirection: team === wind.behind ? 'with' : 'against', windStrength: wind.strength };
+  };
+
+  // Changing the wind also updates shots already tagged in that half. The next half follows
+  // unless the analyst has set it separately.
+  const changeWind = (half, wind) => {
+    const updates = { [half]: wind };
+    const next = NEXT_HALF[half];
+    if (next && !(next in windByHalf) &&
+        JSON.stringify(windFor(next)) === JSON.stringify(reverseWind(windFor(half)))) {
+      updates[next] = reverseWind(wind);
+    }
+    setWindByHalf((prev) => ({ ...prev, [half]: wind }));
+    setCoords((prev) => prev.map((c) => {
+      const h = String(c.half || '1');
+      return h in updates ? withWind(c, updates[h]) : c;
+    }));
+  };
   const [showSetupTeamsContainer, setShowSetupTeamsContainer] = useState(false);
   const [userType, setUserType] = useState('free'); // Initialize userType state
   const lightStripeColor = '#228B22'; // Light green
@@ -355,7 +417,9 @@ const PitchGraphic = () => {
     // Handler to update a field in reviewData (for dynamic editing)
     const handleReviewChange = (index, field, value) => {
       const newData = [...reviewData];
-      newData[index] = { ...newData[index], [field]: value };
+      const row = { ...newData[index], [field]: value };
+      // Moving a shot to another team or half changes which way the wind was
+      newData[index] = field === 'team' || field === 'half' ? withWind(row, windFor(String(row.half || '1'))) : row;
       setReviewData(newData);
     };
 
@@ -506,7 +570,7 @@ const PitchGraphic = () => {
         fileBlob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv' });
 
       } else if (extension === 'xlsx') {
-        const header = ['action','foot','from','half', 'minute','player','playerName','position','pressure','team','to','type','x','y'];
+        const header = ['action','foot','from','half', 'minute','player','playerName','position','pressure','team','to','type','x','y','windDirection','windStrength'];
         const dataRows = coords.map(c => [
           c.action, c.foot,
           c.from ? JSON.stringify(c.from) : '',
@@ -515,7 +579,8 @@ const PitchGraphic = () => {
           c.position, c.pressure,
           c.team,
           c.to ? JSON.stringify(c.to) : '',
-          c.type, c.x, c.y
+          c.type, c.x, c.y,
+          c.windDirection ?? '', c.windStrength ?? ''
         ]);
         const ws = utils.aoa_to_sheet([ header, ...dataRows ]);
         const wb = utils.book_new();
@@ -646,6 +711,7 @@ const PitchGraphic = () => {
       console.log(' GAA Pitch mounted. LoadedCoords from context:', loadedCoords);
       if (loadedCoords) {
         setCoords(loadedCoords);
+        setWindByHalf({});
         console.log('Coords updated:', loadedCoords);
       } else {
         console.log('No loadedCoords found in context');
@@ -778,6 +844,10 @@ const handleSaveGame = async () => {
     console.log('Save response data:', saveData); // Debugging
 
     if (saveResponse.ok) {
+      // So Saved Games shows this version straight away, not a remembered copy
+      if (clearGameCache) clearGameCache();
+      if (fetchSavedGames) fetchSavedGames();
+
       if (saveToDataset) {
         if (selectedDataset === 'new') {
           // Already created the dataset, so just confirm the save
@@ -1188,7 +1258,7 @@ const buildGameName = () => {
       formData.foot = customInput.foot;
     }
 
-    const updatedFormData = {
+    const updatedFormData = withWind({
       action: formData.action || actionCodes[0],
       team: formData.team || counties[0],
       playerName: formData.playerName || '',
@@ -1203,7 +1273,7 @@ const buildGameName = () => {
       type: formData.type,
       from: formData.from,
       to: formData.to
-    };
+    }, windFor(currentHalf));
     setCoords([...coords, updatedFormData]);
     
     // Store whether this was a line action
@@ -1851,6 +1921,7 @@ const handleUploadRawData = (event) => {
       setGameName(game.gameName    || '');
       setMatchDate(game.matchDate  || '');
       setCoords(   game.gameData   || []);
+      setWindByHalf({});
 
       Swal.fire('Success', 'Raw data uploaded successfully!', 'success');
     } catch {
@@ -2254,6 +2325,56 @@ const handleUploadRawData = (event) => {
 
   const halfLabel = (h) => (h === '1' ? '1st' : h === '2' ? '2nd' : h);
 
+  const windText = () => {
+    const w = windFor(currentHalf);
+    if (!w) return 'Set wind';
+    if (w.behind === 'none') return 'No wind';
+    if (w.behind === 'across') return `Wind across · ${w.strength}`;
+    return `Wind: ${(w.behind === '1' ? team1 : team2) || `Team ${w.behind}`} · ${w.strength}`;
+  };
+
+  // Wind for the current half: who has it behind them, and how strong it is
+  const renderWindControl = () => {
+    const w = windFor(currentHalf);
+    const windy = w && w.behind !== 'none';
+    const options = [
+      { id: '1', label: team1 || 'Team 1' },
+      { id: '2', label: team2 || 'Team 2' },
+      { id: 'across', label: 'Across' },
+      { id: 'none', label: 'No wind' },
+    ];
+    const pick = (id) => {
+      if (w && w.behind === id) changeWind(currentHalf, null); // tap again to clear
+      else changeWind(currentHalf, { behind: id, strength: id === 'none' ? 0 : (windy && w.strength) || 1 });
+    };
+    return (
+      <div className="pg-wind" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 20px', margin: '8px 0' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+          <span className="pg-m-label">WIND BEHIND · {halfLabel(currentHalf).toUpperCase()} HALF</span>
+          <div className="pg-m-chips" role="group" aria-label="Team with the wind behind them">
+            {options.map((o) => (
+              <button key={o.id} type="button" aria-pressed={!!w && w.behind === o.id} className={w && w.behind === o.id ? 'is-on' : ''} onClick={() => pick(o.id)}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {windy && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="pg-m-label">STRENGTH</span>
+            <div className="pg-m-chips" role="group" aria-label="Wind strength">
+              {[1, 2, 3].map((n) => (
+                <button key={n} type="button" aria-label={`Strength ${n}`} aria-pressed={w.strength === n} className={w.strength === n ? 'is-on' : ''} onClick={() => changeWind(currentHalf, { ...w, strength: n })}>
+                  {n}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const teamScoreText = (team) => {
     const s = scoreboard[team];
     if (!s) return '0-00';
@@ -2275,7 +2396,16 @@ const handleUploadRawData = (event) => {
         </span>
         <span className="pg-m-points">{teamScoreText(headerNames[0])}</span>
       </div>
-      <div className="pg-m-half">{halfLabel(currentHalf)} half</div>
+      <div className="pg-m-half">
+        {halfLabel(currentHalf)} half
+        <button
+          type="button"
+          onClick={() => setToolsOpen(true)}
+          style={{ display: 'block', margin: '2px auto 0', padding: '2px 6px', background: 'none', border: 'none', color: 'inherit', font: 'inherit', fontSize: 11, textDecoration: 'underline' }}
+        >
+          {windText()}
+        </button>
+      </div>
       <div className="pg-m-score pg-m-score-right">
         <span className="pg-m-team">
           {headerNames[1]}
@@ -2398,6 +2528,7 @@ const handleUploadRawData = (event) => {
               </button>
             ))}
           </div>
+          {renderWindControl()}
           <button type="button" className="pg-m-btn" onClick={fromTools(handleEndOfHalf)}>
             End {halfLabel(currentHalf)} half → start next
           </button>
@@ -3030,6 +3161,8 @@ const handleUploadRawData = (event) => {
               <span className="pg-d-score-bar" style={{ background: team2Color.main }} />
             </div>
           </div>
+
+          <div style={{ width: stageW, maxWidth: '100%' }}>{renderWindControl()}</div>
 
           <div ref={pitchWrapRef} className="pg-d-pitch">
             <div className="pg-d-stage" style={{ width: stageW }}>

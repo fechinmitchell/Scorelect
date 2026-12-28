@@ -6,7 +6,8 @@
 //   score vs expected for the last 10 games, top scorers, recent games
 // The last match shows first; the season loads in the background and is kept for the session.
 import React, { useContext, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
+import { getAuth } from 'firebase/auth';
 import Swal from 'sweetalert2';
 import { useAnalysisData, useClub, starKey } from './components/ClubContext';
 import { classifyGame, isOurTeam } from './components/scouting';
@@ -185,7 +186,9 @@ const DashboardHome = ({ selectedSport }) => {
   const viewer = club.isViewer;                 // coaches and players only view
   // Players and coaches who haven't joined a club yet
   const waitingForClub = club.hasNoClub && ['player', 'coach'].includes(club.accountType);
-  const canTag = !viewer && !waitingForClub && club.canEdit;
+  const guest = club.isGuest;                   // looking around without an account
+  const onlyLooking = viewer || waitingForClub || guest;
+  const canTag = !viewer && !waitingForClub && !guest && club.canEdit;
   const [joinOpen, setJoinOpen] = useState(false);
   const showWelcome = club.hasNoClub && nothingOwn && club.profileReady
     && (joinOpen || !club.accountType || (waitingForClub && !club.joinSkipped));
@@ -321,7 +324,7 @@ const DashboardHome = ({ selectedSport }) => {
       {!isPhone && (
         <>
           <div className="hm-spacer" />
-          {isGAA && <button type="button" className={canTag ? 'hm-btn' : 'hm-btn hm-btn-hero'} onClick={() => analyse(null)}>{viewer || waitingForClub ? 'Open GAA Analysis' : 'Analyse a dataset'}</button>}
+          {isGAA && <button type="button" className={canTag ? 'hm-btn' : 'hm-btn hm-btn-hero'} onClick={() => analyse(null)}>{onlyLooking ? 'Open GAA Analysis' : 'Analyse a dataset'}</button>}
           {canTag && <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
         </>
       )}
@@ -333,12 +336,15 @@ const DashboardHome = ({ selectedSport }) => {
       {canTag && <button type="button" className="hm-btn hm-btn-hero hm-btn-block" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
       <div className="hm-two">
         {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse</button>}
-        {viewer || waitingForClub
+        {onlyLooking
           ? <button type="button" className="hm-btn" onClick={() => navigate('/player-data-gaa')}>Player Data</button>
           : <button type="button" className="hm-btn" onClick={() => navigate('/saved-games')}>Saved games</button>}
       </div>
     </>
   );
+
+  /* ----- not signed in ----- */
+  if (club.authReady && !club.user && !guest && !getAuth().currentUser) return <Navigate to="/signin" replace />;
 
   /* ----- not in a club, nothing saved: who are you, and your club code ----- */
   if (showWelcome) {
@@ -349,6 +355,7 @@ const DashboardHome = ({ selectedSport }) => {
       </div>
     );
   }
+  const signUpButton = guest && <button type="button" className="jc-btn is-primary" onClick={() => navigate('/signup')}>Create free account</button>;
   const joinButton = waitingForClub && <button type="button" className="jc-btn is-primary" onClick={() => setJoinOpen(true)}>Enter club code</button>;
 
   /* ----- first-time / other sports ----- */
@@ -361,6 +368,12 @@ const DashboardHome = ({ selectedSport }) => {
           <section className="hm-card hm-start">
             <h2>No matches yet</h2>
             <p className="hm-muted">{club.activeClub?.name} hasn't saved any matches yet. They'll show here as soon as your analyst saves one.</p>
+          </section>
+        ) : guest ? (
+          <section className="hm-card hm-start">
+            <h2>The county games didn't load</h2>
+            <p className="hm-muted">Try again later, or create a free account to join your club or tag your own matches.</p>
+            {signUpButton}
           </section>
         ) : waitingForClub ? (
           <section className="hm-card hm-start">
@@ -558,8 +571,8 @@ const DashboardHome = ({ selectedSport }) => {
   );
   const countyBanner = isCountyData && (
     <div className="jc-banner" role="note">
-      <span><strong>These are county games, not your own.</strong> {waitingForClub ? 'Join your club to see your own stats.' : 'Tag and save a match to see your own here.'}</span>
-      {joinButton}
+      <span><strong>These are county games, not your own.</strong> {guest ? 'Create a free account to join your club or tag your own matches.' : waitingForClub ? 'Join your club to see your own stats.' : 'Tag and save a match to see your own here.'}</span>
+      {joinButton || signUpButton}
     </div>
   );
   const clubBanner = !club.activeClub && club.user && !club.loading && !waitingForClub && (

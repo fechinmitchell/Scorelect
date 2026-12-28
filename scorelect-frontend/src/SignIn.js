@@ -5,7 +5,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { useNavigate } from 'react-router-dom';
 import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
-import { PENDING_INVITE_KEY } from './components/ClubContext';
+import { PENDING_INVITE_KEY, useClub } from './components/ClubContext';
 import { getInvite } from './components/clubs';
 
 const SignIn = () => {
@@ -17,6 +17,7 @@ const SignIn = () => {
   const [notice, setNotice] = useState('');
   const [invite, setInvite] = useState(null);
   const navigate = useNavigate();
+  const { startGuest } = useClub();
   const auth = getAuth();
 
   // Came from a club invite link? You're added to the club once you're signed in.
@@ -98,7 +99,7 @@ const SignIn = () => {
       <form onSubmit={handleSignIn} className="au-form">
         <div className="au-head">
           <h2>{invite ? `Sign in to join ${invite.clubName}` : 'Sign in'}</h2>
-          <p>{invite ? 'You\'ll be added to the club as soon as you\'re signed in.' : 'Welcome back. Sign in to see your games and analysis.'}</p>
+          <p>{invite ? 'You\'ll be added to the club as soon as you\'re signed in.' : 'Welcome back. Your matches are waiting.'}</p>
         </div>
         {error && <div className="au-alert is-error" role="alert">{error}</div>}
         <div className="au-field">
@@ -112,6 +113,15 @@ const SignIn = () => {
           <span>New to Scorelect?</span>
           <button type="button" className="au-link" onClick={() => navigate('/signup')}>Create an account</button>
         </div>
+        {!invite && (
+          <>
+            <div className="au-note">
+              <strong>Got a club code?</strong>
+              <span>Create a free account first. You'll enter the code right after.</span>
+            </div>
+            <button type="button" className="au-link au-center" onClick={() => { startGuest(); navigate('/dashboard'); }}>Look around without an account</button>
+          </>
+        )}
       </form>
     </AuthShell>
   );

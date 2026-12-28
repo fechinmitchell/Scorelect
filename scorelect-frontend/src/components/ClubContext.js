@@ -15,6 +15,7 @@ import {
 } from './clubs';
 
 export const PENDING_INVITE_KEY = 'scorelect.pendingInvite';
+const GUEST_KEY = 'scorelect.guest'; // looking around without an account, until the tab is closed
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
 
 // County games shown to anyone who isn't in a club and has no games of their own.
@@ -52,7 +53,22 @@ export function ClubProvider({ children }) {
   const [county, setCounty] = useState({ status: 'idle', datasets: {} });
   const countyAsked = useRef(false);
 
-  useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
+  const [authReady, setAuthReady] = useState(false); // true once we know whether anyone is signed in
+
+  const [guestChosen, setGuestChosen] = useState(() => {
+    try { return sessionStorage.getItem(GUEST_KEY) === '1'; } catch { return false; }
+  });
+  const setGuest = useCallback((on) => {
+    try { if (on) sessionStorage.setItem(GUEST_KEY, '1'); else sessionStorage.removeItem(GUEST_KEY); } catch { /* ignore */ }
+    setGuestChosen(on);
+  }, []);
+
+  useEffect(() => onAuthStateChanged(getAuth(), (u) => {
+    setUser(u);
+    setAuthReady(true);
+    if (u) setGuest(false);
+  }), [setGuest]);
+  const isGuest = authReady && !user && guestChosen;
 
   const refresh = useCallback(async () => {
     if (!user) { setClubs([]); setActiveClubId(null); setLoading(false); return; }
@@ -229,6 +245,9 @@ export function ClubProvider({ children }) {
 
   const value = useMemo(() => ({
     user,
+    authReady,
+    isGuest,
+    startGuest: () => setGuest(true),
     isAdmin,
     clubs,
     activeClub,
@@ -257,14 +276,14 @@ export function ClubProvider({ children }) {
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, county, loadCounty, profile, reloadProfile, saveProfile, joinClub]);
+  }), [user, authReady, isGuest, setGuest, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, county, loadCounty, profile, reloadProfile, saveProfile, joinClub]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
 
 export function useClub() {
   return useContext(ClubContext) || {
-    user: null, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
+    user: null, authReady: false, isGuest: false, startGuest: () => {}, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
     loading: false, canEdit: true, isViewer: false, stars: [], hasNoClub: false, county: { status: 'idle', datasets: {} }, loadCounty: () => {},
     accountType: null, joinSkipped: false, profileReady: false, reloadProfile: async () => {}, saveProfile: async () => {}, joinClub: async () => {}, clubDatasets: {}, clubDataLoading: false,
     scouting: settingsFor(null, null), saveScouting: async () => {}, saveSharing: async () => {}, canSeeScouting: true,
@@ -278,8 +297,8 @@ export function useClub() {
 export function useAnalysisData() {
   const saved = useContext(SavedGamesContext) || {};
   const club = useClub();
-  const { hasNoClub, county, loadCounty } = club;
-  const needsCounty = hasNoClub && saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
+  const { hasNoClub, isGuest, county, loadCounty } = club;
+  const needsCounty = (hasNoClub || isGuest) && saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
   useEffect(() => { if (needsCounty) loadCounty(); }, [needsCounty, loadCounty]);
 
   if (needsCounty && county.status !== 'error') {

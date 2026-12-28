@@ -4,10 +4,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import Swal from 'sweetalert2';
-import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { SavedGamesContext } from './SavedGamesContext';
-import { DEFAULT_USER_ID, PUBLIC_CONFIG_PATH } from './shotScoring';
 import { settingsFor, saveScoutingSettings, classifyGame } from './scouting';
 import {
   ADMIN_EMAILS, EDIT_ROLES, clubStatus, getInvite, getMyClubs, joinWithCode, normaliseCode, loadClubDatasets, saveSharedDatasets,
@@ -18,19 +17,22 @@ export const PENDING_INVITE_KEY = 'scorelect.pendingInvite';
 const GUEST_KEY = 'scorelect.guest'; // looking around without an account, until the tab is closed
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
 
-// County games shown to anyone who isn't in a club and has no games of their own.
-// They are read from the public account that Player Data already uses.
-export const COUNTY_DATASET = 'GAA_Shots_Master_File_2026';
+// An example team's season (Kerry 2025), shown to anyone who isn't in a club and has no games of their own, and to people
+// looking around without an account. They ship with the app (public/county_games.json), so
+// visitors don't need any access to the database.
+export const COUNTY_DATASET = 'Kerry 2025 (example)';
 
 async function loadCountyDataset() {
-  const cfg = await getDoc(doc(firestore, PUBLIC_CONFIG_PATH));
-  const ownerId = (cfg.exists() && cfg.data().userId) || DEFAULT_USER_ID;
-  const snap = await getDocs(query(collection(firestore, `savedGames/${ownerId}/games`), where('datasetName', '==', COUNTY_DATASET)));
-  const games = snap.docs.map((d) => {
-    const g = d.data();
-    return { ...g, gameId: d.id, gameDataCount: Object.keys(g.gameData || {}).length };
-  });
-  return games.length ? { [COUNTY_DATASET]: { games, isShared: true, isPublished: false, ownerId } } : {};
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`${process.env.PUBLIC_URL || ''}/county_games.json`, { signal: controller.signal });
+    if (!response.ok) throw new Error(`county_games.json: ${response.status}`);
+    const { games } = await response.json();
+    return { [COUNTY_DATASET]: { games: games.map((g) => ({ ...g, gameDataCount: g.gameData.length })), isShared: true, isPublished: false } };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const ClubContext = createContext(null);
@@ -97,7 +99,7 @@ export function ClubProvider({ children }) {
 
   // Join a club from an invite link opened before signing in / signing up
   useEffect(() => {
-    if (!user) return;
+    if (!user) { if (authReady) setLoading(false); return; } // signed out: no clubs to wait for
     let code = null;
     try { code = localStorage.getItem(PENDING_INVITE_KEY); } catch { /* ignore */ }
     if (!code) { refresh(); return; }
@@ -112,7 +114,7 @@ export function ClubProvider({ children }) {
         refresh();
       }
     })();
-  }, [user, refresh]);
+  }, [user, authReady, refresh]);
 
   const activeClub = clubs.find((c) => c.id === activeClubId) || null;
   const role = activeClub?.myRole || null;
@@ -293,12 +295,13 @@ export function useClub() {
 
 // Datasets for Home, GAA Analysis and Saved Games:
 // the active club's games, or your own saved games if you're not in a club,
-// or the county games if you have neither.
+// or the example team's games if you have neither.
 export function useAnalysisData() {
   const saved = useContext(SavedGamesContext) || {};
   const club = useClub();
   const { hasNoClub, isGuest, county, loadCounty } = club;
-  const needsCounty = (hasNoClub || isGuest) && saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
+  const nothingSaved = saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
+  const needsCounty = isGuest || (hasNoClub && nothingSaved);
   useEffect(() => { if (needsCounty) loadCounty(); }, [needsCounty, loadCounty]);
 
   if (needsCounty && county.status !== 'error') {
@@ -308,7 +311,7 @@ export function useAnalysisData() {
       fetchFullGameData: null,          // these games already carry their shots
       sourceKey: 'county',
       fromClub: false,
-      isCountyData: true,               // so pages can say these aren't the user's own games
+      isCountyData: true,               // the example team, so pages can say these aren't the user's own games
       nothingOwn: true,
     };
   }
@@ -323,7 +326,7 @@ export function useAnalysisData() {
   }
   return {
     datasets: saved.datasets || {},
-    loading: !!saved.loading || club.loading,
+    loading: !isGuest && (!!saved.loading || club.loading),
     fetchFullGameData: saved.fetchFullGameData,
     sourceKey: 'own',
     fromClub: false,

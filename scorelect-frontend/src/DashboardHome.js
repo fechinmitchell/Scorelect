@@ -179,7 +179,7 @@ const Skeleton = ({ h = 60 }) => <div className="hm-skeleton" style={{ height: h
 /* ============================== page ============================== */
 const DashboardHome = ({ selectedSport }) => {
   // Your club's games when you're in a club, otherwise your own saved games
-  // (or the county games if you have neither)
+  // (or the example team, Kerry 2025, if you have neither)
   const { datasets = {}, fetchFullGameData, loading, sourceKey, isCountyData = false, nothingOwn = false } = useAnalysisData();
   const club = useClub();
   const { scouting } = club;
@@ -371,7 +371,7 @@ const DashboardHome = ({ selectedSport }) => {
           </section>
         ) : guest ? (
           <section className="hm-card hm-start">
-            <h2>The county games didn't load</h2>
+            <h2>The example didn't load</h2>
             <p className="hm-muted">Try again later, or create a free account to join your club or tag your own matches.</p>
             {signUpButton}
           </section>
@@ -400,7 +400,7 @@ const DashboardHome = ({ selectedSport }) => {
   const lastDate = dateOf(latestGame);
   const lastCard = (
     <section className="hm-card hm-last" aria-label="Last match">
-      <span className="hm-kicker">{isCountyData ? 'LATEST COUNTY MATCH' : 'LAST MATCH'}{lastDate ? ` · ${fmtDay(lastDate).toUpperCase()}` : ''}</span>
+      <span className="hm-kicker">{isCountyData ? 'EXAMPLE · LAST MATCH' : 'LAST MATCH'}{lastDate ? ` · ${fmtDay(lastDate).toUpperCase()}` : ''}</span>
       {lastGame.status === 'loading' || loading ? (
         <><Skeleton h={70} /><Skeleton h={isPhone ? 150 : 90} /></>
       ) : !last ? (
@@ -463,7 +463,7 @@ const DashboardHome = ({ selectedSport }) => {
   const seasonCard = (
     <section className="hm-card hm-season" aria-label="Season so far">
       <div className="hm-card-top">
-        <span className="hm-kicker">{isCountyData ? 'COUNTY GAMES' : 'SEASON SO FAR'}{summary?.myTeam ? ` · ${summary.myTeam.toUpperCase()}` : ''}</span>
+        <span className="hm-kicker">{isCountyData ? 'EXAMPLE SEASON' : 'SEASON SO FAR'}{summary?.myTeam ? ` · ${summary.myTeam.toUpperCase()}` : ''}</span>
         {!isCountyData && <label className="hm-ds-pick">
           <span className="hm-visually-hidden">Dataset</span>
           <select value={season?.name || ''} onChange={(e) => setSeasonName(e.target.value)}>
@@ -498,7 +498,7 @@ const DashboardHome = ({ selectedSport }) => {
       <div className="hm-card-top">
         <h3>Recent games</h3>
         {isCountyData
-          ? <button type="button" className="hm-link" onClick={() => analyse(null)}>All county games →</button>
+          ? <button type="button" className="hm-link" onClick={() => analyse(null)}>All games →</button>
           : <button type="button" className="hm-link" onClick={() => navigate('/saved-games')}>{isPhone ? 'Saved games →' : 'All saved games →'}</button>}
       </div>
       {!summary ? (
@@ -561,7 +561,7 @@ const DashboardHome = ({ selectedSport }) => {
           <span className="hm-strong">{p.line}</span>
           <DiffPill value={p.diff} />
         </div>
-      )) : <p className="hm-muted hm-small">Your starred players aren't in {isCountyData ? 'the county games' : season?.name || 'this dataset'}.</p>}
+      )) : <p className="hm-muted hm-small">Your starred players aren't in {isCountyData ? 'this example' : season?.name || 'this dataset'}.</p>}
     </section>
   );
   const starHint = (viewer || waitingForClub) && !(club.stars || []).length && (
@@ -571,7 +571,7 @@ const DashboardHome = ({ selectedSport }) => {
   );
   const countyBanner = isCountyData && (
     <div className="jc-banner" role="note">
-      <span><strong>These are county games, not your own.</strong> {guest ? 'Create a free account to join your club or tag your own matches.' : waitingForClub ? 'Join your club to see your own stats.' : 'Tag and save a match to see your own here.'}</span>
+      <span><strong>This is an example, using Kerry's 2025 championship.</strong> {guest ? 'Create a free account to join your club or tag your own matches.' : waitingForClub ? 'Join your club to see your own stats here.' : 'Tag and save a match to see your own here.'}</span>
       {joinButton || signUpButton}
     </div>
   );

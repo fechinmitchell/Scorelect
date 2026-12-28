@@ -13,6 +13,7 @@ import {
 import useIsPhone from './components/useIsPhone';
 import TeamNames, { teamsFromGames } from './components/TeamNames';
 import { classifyGame } from './components/scouting';
+import { JoinClubForm } from './components/ClubCode';
 import './Club.css';
 
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
@@ -140,9 +141,10 @@ export default function ClubPage() {
     return (
       <div className={`cl-page ${isPhone ? 'is-phone' : ''}`}>
         <header className="cl-header"><h1 className="cl-title">Club</h1></header>
+        <section className="cl-card"><JoinClubForm /></section>
         <section className="cl-card cl-empty">
-          <h2>You're not in a club yet</h2>
-          <p>Set up your club or county team so your panel can see your analysis, or open an invite link from your club's analyst to join.</p>
+          <h2>Are you the analyst?</h2>
+          <p>Set up your club or county team so your panel can see your analysis.</p>
           <button type="button" className="cl-btn cl-btn-primary" onClick={() => navigate('/club/new')}>Set up a club</button>
         </section>
       </div>

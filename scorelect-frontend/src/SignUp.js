@@ -35,7 +35,6 @@ const SignUp = () => {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -54,14 +53,12 @@ const SignUp = () => {
   }, []);
 
   const tooShort = password.length > 0 && password.length < 6;
-  const mismatch = confirmPassword.length > 0 && password !== confirmPassword;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
     if (!invite && !accountType) { setError('Choose player, coach or analyst.'); return; }
     if (password.length < 6) { setError('Choose a password with at least 6 characters.'); return; }
-    if (password !== confirmPassword) { setError('The two passwords don\'t match.'); return; }
 
     setLoading(true);
     try {
@@ -99,7 +96,7 @@ const SignUp = () => {
   };
 
   return (
-    <AuthShell>
+    <AuthShell phonePitch={false}>
       <form onSubmit={handleSubmit} className="au-form">
         <div className="au-head">
           <h2>{invite ? `Join ${invite.clubName}` : 'Create your account'}</h2>
@@ -107,13 +104,12 @@ const SignUp = () => {
         </div>
 
         {!invite && (
-        <fieldset className="au-plans">
+        <fieldset className="au-types">
           <legend>What brings you to Scorelect?</legend>
           {ACCOUNT_TYPES.map((t) => (
-            <label key={t.id} className={`au-plan ${accountType === t.id ? 'is-on' : ''}`}>
+            <label key={t.id} className={`au-type ${accountType === t.id ? 'is-on' : ''}`}>
               <input type="radio" name="accountType" value={t.id} checked={accountType === t.id} onChange={() => setAccountType(t.id)} />
-              <span className="au-plan-top"><strong>{t.label}</strong></span>
-              <ul><li>{t.text}</li></ul>
+              <span><strong>{t.label}</strong><small>{t.text}</small></span>
             </label>
           ))}
         </fieldset>
@@ -155,19 +151,11 @@ const SignUp = () => {
           hint="At least 6 characters"
           invalid={tooShort}
         />
-        <PasswordField
-          id="au-confirm"
-          label="Confirm password"
-          value={confirmPassword}
-          onChange={(e) => setConfirmPassword(e.target.value)}
-          autoComplete="new-password"
-          hint={mismatch ? 'The passwords don\'t match' : undefined}
-          invalid={mismatch}
-        />
 
         <button type="submit" className="au-btn au-btn-primary" disabled={loading}>
           {loading ? 'Creating account…' : invite ? `Create account and join ${invite.clubName}` : isAnalyst && plan === 'club' ? 'Create account, then set up my club' : 'Create free account'}
         </button>
+        {!invite && ['player', 'coach'].includes(accountType) && <p className="au-fine">Next, you'll enter your club code.</p>}
         {!invite && isAnalyst && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
 
         <div className="au-switch">

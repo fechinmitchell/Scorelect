@@ -1,6 +1,6 @@
 // src/App.js
 import React, { useState, useEffect, useContext } from 'react';
-import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { getAuth, signOut } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { firestore } from './firebase';
@@ -75,6 +75,9 @@ import Opposition from './Opposition';
 /* AI-powered dashboard (layout + nested routes) */
 import AIGAADashboard from './AIDashboard/AIGAADashboard';
 
+// Pages shown without the side menu
+const NO_MENU = /^\/(signin|signup|join)(\/|$)/;
+
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001';
 
 const App = () => {
@@ -84,6 +87,7 @@ const App = () => {
   const [isAdmin, setIsAdmin] = useState(false); // Track admin status separately
   const [authLoading, setAuthLoading] = useState(true); // Track if auth is still loading
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { loadedCoords, setLoadedCoords } = useContext(GameContext);
 
   const [selectedSport, setSelectedSport] = useState(() =>
@@ -104,7 +108,8 @@ const App = () => {
           // Check if user is admin
           setIsAdmin(currentUser.email === 'fetzmitchell@gmail.com');
         } else {
-          await setDoc(userDocRef, { role: 'free', email: currentUser.email });
+          // merge, so this can't wipe details that Sign Up or a club invite saves at the same moment
+          await setDoc(userDocRef, { role: 'free', email: currentUser.email }, { merge: true });
           setUserRole('free');
           setIsAdmin(currentUser.email === 'fetzmitchell@gmail.com');
         }
@@ -224,6 +229,7 @@ const App = () => {
               userType="paid" // Always show as 'paid' for UI purposes
               user={user}
               selectedSport={selectedSport}
+              hidden={NO_MENU.test(pathname)}
             />
 
             <div className="content-area">

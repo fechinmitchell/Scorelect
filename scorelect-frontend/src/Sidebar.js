@@ -45,7 +45,7 @@ function isPhoneScreen() {
   return touch && shortSide <= 768;
 }
 
-const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
+const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport, hidden = false }) => {
   const [open, setOpen] = useState(false);          // the full menu is closed by default
   const [isPhone, setIsPhone] = useState(isPhoneScreen);
   const { userRole, setUserRole } = useUser();
@@ -111,9 +111,9 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
   // Tell the rest of the page how much room the rail takes:
   // App.css uses this: .app { margin-left: var(--sidebar-width) }
   useEffect(() => {
-    document.documentElement.style.setProperty('--sidebar-width', isPhone ? '0px' : `${RAIL_WIDTH}px`);
+    document.documentElement.style.setProperty('--sidebar-width', isPhone || hidden ? '0px' : `${RAIL_WIDTH}px`);
     document.body.classList.toggle('sb-is-phone', isPhone);
-  }, [isPhone]);
+  }, [isPhone, hidden]);
 
   // While the menu is open: Esc closes it, and on a phone the page behind can't scroll
   useEffect(() => {
@@ -244,6 +244,9 @@ const Sidebar = ({ onNavigate, onLogout, onSportChange, selectedSport }) => {
   ];
   const isActive = (item) => !!item.path && (item.path === '/' ? path === '/' : path.startsWith(item.path));
 
+  // Sign in, sign up and invite pages. The page set-up above still has to run on them.
+  if (hidden) return null;
+
   return (
     <>
       {/* Laptop: icon rail, always visible */}
@@ -361,6 +364,7 @@ Sidebar.propTypes = {
   onLogout: PropTypes.func.isRequired,
   onSportChange: PropTypes.func,
   selectedSport: PropTypes.string,
+  hidden: PropTypes.bool,
 };
 
 export default Sidebar;

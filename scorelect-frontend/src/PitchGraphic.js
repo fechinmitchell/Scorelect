@@ -1088,6 +1088,15 @@ const buildGameName = () => {
       return;
     }
 
+    // So is the wind. The 2nd half starts with the 1st half's wind reversed, so it only
+    // asks again at the start of extra time.
+    if (!windFor(currentHalf)) {
+      setSetupAttempted(true);
+      setSetupTab(3);
+      setIsSetupTeamModalOpen(true);
+      return;
+    }
+
     // No player picked: ask which team the shot is for, rather than guessing.
     // Once a team has been chosen this way, later shots without a player use it.
     if (!selectedPlayer && !noPlayerTeamRef.current) {
@@ -2344,8 +2353,7 @@ const handleUploadRawData = (event) => {
       { id: 'none', label: 'No wind' },
     ];
     const pick = (id) => {
-      if (w && w.behind === id) changeWind(currentHalf, null); // tap again to clear
-      else changeWind(currentHalf, { behind: id, strength: id === 'none' ? 0 : (windy && w.strength) || 1 });
+      if (!w || w.behind !== id) changeWind(currentHalf, { behind: id, strength: id === 'none' ? 0 : (windy && w.strength) || 1 });
     };
     return (
       <div className="pg-wind" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px 20px', margin: '8px 0' }}>
@@ -3254,10 +3262,11 @@ const handleUploadRawData = (event) => {
     return '';
   };
   const setupValid = !nameErrorFor(1) && !nameErrorFor(2);
+  const windSet = !!windFor(currentHalf);
   const visibleNameError = (n) => ((setupTouched[n] || setupAttempted) ? nameErrorFor(n) : '');
 
   const setupFooterMessage = () => {
-    if (setupValid) return '';
+    if (setupValid) return windSet ? '' : `Set the wind for the ${halfLabel(currentHalf)} half`;
     const e1 = nameErrorFor(1);
     const e2 = nameErrorFor(2);
     if (e1.startsWith('The two') || e2.startsWith('The two')) return 'The two teams need different names';
@@ -3298,7 +3307,7 @@ const handleUploadRawData = (event) => {
   };
 
   const handleStartTagging = () => {
-    if (!setupValid) {
+    if (!setupValid || !windSet) {
       setSetupAttempted(true);
       return;
     }
@@ -3434,6 +3443,13 @@ const handleUploadRawData = (event) => {
         },
       };
 
+  const renderSetupWind = () => (
+    <div>
+      {renderWindControl()}
+      <span style={{ fontSize: 13, opacity: 0.75 }}>Required. Pick the team with the wind behind them. It reverses for the 2nd half.</span>
+    </div>
+  );
+
   const renderSetupTeamsModal = () => {
     const cards = [
       { n: 1, side: 'Home team', name: team1, setName: setTeam1, color: team1Color, setColor: setTeam1Color, players: team1Players, update: updatePlayerInTeam1 },
@@ -3460,7 +3476,7 @@ const handleUploadRawData = (event) => {
               {!isMobileViewport && <span>Team names are required. Player names are optional: numbers work on their own.</span>}
             </div>
             {isMobileViewport
-              ? <span className="pg-su-step">{setupTab} of 2</span>
+              ? <span className="pg-su-step">{setupTab} of 3</span>
               : (
                 <button type="button" className="pg-m-icon-btn" aria-label="Close" onClick={() => setIsSetupTeamModalOpen(false)}>
                   <Icon d="M6 6l12 12M18 6 6 18" />
@@ -3488,12 +3504,19 @@ const handleUploadRawData = (event) => {
                   </button>
                 );
               })}
+              <button type="button" className={setupTab === 3 ? 'is-active' : ''} disabled={!setupValid} onClick={() => setSetupTab(3)}>
+                {windSet && <Icon d="m5 12 5 5 9-10" />}
+                Wind
+              </button>
             </div>
           )}
 
           <div className="pg-su-body">
-            {isMobileViewport ? renderSetupCard(cards[setupTab - 1]) : cards.map(renderSetupCard)}
+            {!isMobileViewport && cards.map(renderSetupCard)}
+            {isMobileViewport && setupTab < 3 && renderSetupCard(cards[setupTab - 1])}
+            {isMobileViewport && setupTab === 3 && renderSetupWind()}
           </div>
+          {!isMobileViewport && setupValid && <div style={{ padding: '4px 24px' }}>{renderSetupWind()}</div>}
 
           <footer className="pg-su-foot">
             {footerMsg && (
@@ -3505,7 +3528,19 @@ const handleUploadRawData = (event) => {
             {!isMobileViewport && (
               <button type="button" className="pg-m-cancel" onClick={() => setIsSetupTeamModalOpen(false)}>Cancel</button>
             )}
-            {isMobileViewport && setupTab === 1 ? (
+            {isMobileViewport && setupTab === 2 && (
+              <button
+                type="button"
+                className="pg-m-save"
+                onClick={() => {
+                  setSetupTouched(s => ({ ...s, 2: true }));
+                  if (setupValid) setSetupTab(3);
+                }}
+              >
+                Next: wind →
+              </button>
+            )}
+            {isMobileViewport && setupTab === 1 && (
               <button
                 type="button"
                 className="pg-m-save"
@@ -3516,8 +3551,9 @@ const handleUploadRawData = (event) => {
               >
                 Next: away team →
               </button>
-            ) : (
-              <button type="button" className="pg-m-save" disabled={!setupValid} onClick={handleStartTagging}>
+            )}
+            {(!isMobileViewport || setupTab === 3) && (
+              <button type="button" className="pg-m-save" disabled={!setupValid || !windSet} onClick={handleStartTagging}>
                 Start tagging
               </button>
             )}

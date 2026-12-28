@@ -1,5 +1,6 @@
 // src/SignUp.js
-// Pick Free (just you) or Club (set up your club next), then one form.
+// Say whether you're a player, coach or analyst. Analysts pick Free (just you) or Club (set up
+// your club next). Players and coaches enter their club code on Home after signing up.
 // Opened from a club invite link: no plan choice, you join that club for free.
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -7,7 +8,8 @@ import { getAuth, createUserWithEmailAndPassword, updateProfile } from 'firebase
 import { doc, setDoc } from 'firebase/firestore';
 import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
-import { PENDING_INVITE_KEY } from './components/ClubContext';
+import { PENDING_INVITE_KEY, useClub } from './components/ClubContext';
+import { ACCOUNT_TYPES } from './components/ClubCode';
 import { CLUB_PRICE_EUR, FREE_LIMITS, getInvite } from './components/clubs';
 
 const PLANS = [
@@ -28,6 +30,7 @@ const PLANS = [
 ];
 
 const SignUp = () => {
+  const [accountType, setAccountType] = useState('');
   const [plan, setPlan] = useState('free');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -38,6 +41,8 @@ const SignUp = () => {
   const [notice, setNotice] = useState('');
   const [invite, setInvite] = useState(null);
   const navigate = useNavigate();
+  const { reloadProfile } = useClub();
+  const isAnalyst = accountType === 'analyst';
   const auth = getAuth();
 
   // Came from a club invite link?
@@ -54,6 +59,7 @@ const SignUp = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    if (!invite && !accountType) { setError('Choose player, coach or analyst.'); return; }
     if (password.length < 6) { setError('Choose a password with at least 6 characters.'); return; }
     if (password !== confirmPassword) { setError('The two passwords don\'t match.'); return; }
 
@@ -72,12 +78,15 @@ const SignUp = () => {
         role: 'paid',
         subscriptionType: 'free',
         createdAt: new Date().toISOString(),
+        ...(invite ? {} : { accountType }),
       }, { merge: true });
+      // The app read this record before it was saved, so read it again
+      try { await reloadProfile(); } catch (profileErr) { console.warn(profileErr); }
 
       if (invite) {
         setNotice(`Account created. Adding you to ${invite.clubName}…`);
         navigate('/');                // the club app joins you to the club from the saved invite
-      } else if (plan === 'club') {
+      } else if (isAnalyst && plan === 'club') {
         navigate('/club/new');
       } else {
         navigate('/');
@@ -94,10 +103,23 @@ const SignUp = () => {
       <form onSubmit={handleSubmit} className="au-form">
         <div className="au-head">
           <h2>{invite ? `Join ${invite.clubName}` : 'Create your account'}</h2>
-          <p>{invite ? 'Make a free account and you\'re straight in. Only the club\'s analyst pays.' : 'Start with Free and upgrade any time.'}</p>
+          <p>{invite ? 'Make a free account and you\'re straight in. Only the club\'s analyst pays.' : 'Free for players and coaches.'}</p>
         </div>
 
         {!invite && (
+        <fieldset className="au-plans">
+          <legend>What brings you to Scorelect?</legend>
+          {ACCOUNT_TYPES.map((t) => (
+            <label key={t.id} className={`au-plan ${accountType === t.id ? 'is-on' : ''}`}>
+              <input type="radio" name="accountType" value={t.id} checked={accountType === t.id} onChange={() => setAccountType(t.id)} />
+              <span className="au-plan-top"><strong>{t.label}</strong></span>
+              <ul><li>{t.text}</li></ul>
+            </label>
+          ))}
+        </fieldset>
+        )}
+
+        {!invite && isAnalyst && (
         <fieldset className="au-plans">
           <legend>Choose a plan</legend>
           {PLANS.map((p) => (
@@ -144,9 +166,9 @@ const SignUp = () => {
         />
 
         <button type="submit" className="au-btn au-btn-primary" disabled={loading}>
-          {loading ? 'Creating account…' : invite ? `Create account and join ${invite.clubName}` : plan === 'club' ? 'Create account, then set up my club' : 'Create free account'}
+          {loading ? 'Creating account…' : invite ? `Create account and join ${invite.clubName}` : isAnalyst && plan === 'club' ? 'Create account, then set up my club' : 'Create free account'}
         </button>
-        {!invite && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
+        {!invite && isAnalyst && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
 
         <div className="au-switch">
           <span>Already have an account?</span>

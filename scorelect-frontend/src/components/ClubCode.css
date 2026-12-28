@@ -1,0 +1,21 @@
+/* src/components/ClubCode.css */
+.jc-card { max-width: 560px; margin: 32px auto; padding: 28px; border: 1px solid #2c2a3d; border-radius: 16px; background: #14141f; color: #f2f0f5; }
+.jc-card h2, .jc-form h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.25; color: #f2f0f5; }
+.jc-form p { margin: 0 0 16px; color: #b6b3c4; line-height: 1.5; }
+.jc-form .jc-small { margin: 12px 0 0; font-size: 14px; }
+.jc-form .jc-error { margin: 12px 0 0; color: #ff8a8a; }
+.jc-types { display: grid; gap: 12px; margin-top: 20px; }
+.jc-type { display: grid; gap: 4px; padding: 16px; text-align: left; border: 1px solid #3a3750; border-radius: 12px; background: #1c1b2a; color: #f2f0f5; cursor: pointer; font: inherit; }
+.jc-type span { color: #b6b3c4; font-size: 15px; }
+.jc-type:hover, .jc-type:focus-visible { border-color: #8b5cf6; }
+.jc-row { display: flex; flex-wrap: wrap; gap: 10px; }
+.jc-row input { flex: 1 1 200px; min-width: 0; padding: 12px 14px; font-size: 18px; border: 1px solid #3a3750; border-radius: 10px; background: #0d0d15; color: #f2f0f5; }
+.jc-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 20px; border: 1px solid #3a3750; border-radius: 10px; background: #1c1b2a; color: #f2f0f5; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
+.jc-btn.is-primary { border-color: #7c4dea; background: #7c4dea; color: #ffffff; }
+.jc-btn:disabled { opacity: 0.5; cursor: default; }
+.jc-links { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-top: 16px; }
+.jc-link { min-height: 40px; padding: 0; border: 0; background: none; color: #b79cff; font: inherit; text-decoration: underline; cursor: pointer; }
+.jc-ask { margin-top: 12px; padding: 16px; border-radius: 12px; background: #1c1b2a; }
+.jc-ask p { margin: 8px 0 14px; }
+.jc-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 16px; padding: 14px 18px; border: 1px solid #6b551c; border-radius: 12px; background: #2a230f; color: #f6e6b8; line-height: 1.45; }
+@media (max-width: 480px) { .jc-card { margin: 12px 0; padding: 20px; } .jc-row .jc-btn { flex: 1 1 auto; } }

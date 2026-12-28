@@ -4,17 +4,33 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import Swal from 'sweetalert2';
-import { doc, getDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { SavedGamesContext } from './SavedGamesContext';
+import { DEFAULT_USER_ID, PUBLIC_CONFIG_PATH } from './shotScoring';
 import { settingsFor, saveScoutingSettings, classifyGame } from './scouting';
 import {
-  ADMIN_EMAILS, EDIT_ROLES, clubStatus, getMyClubs, joinWithCode, loadClubDatasets, saveSharedDatasets,
+  ADMIN_EMAILS, EDIT_ROLES, clubStatus, getInvite, getMyClubs, joinWithCode, normaliseCode, loadClubDatasets, saveSharedDatasets,
   setActiveClub, setStars as saveStars, touchMember,
 } from './clubs';
 
 export const PENDING_INVITE_KEY = 'scorelect.pendingInvite';
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
+
+// County games shown to anyone who isn't in a club and has no games of their own.
+// They are read from the public account that Player Data already uses.
+export const COUNTY_DATASET = 'GAA_Shots_Master_File_2026';
+
+async function loadCountyDataset() {
+  const cfg = await getDoc(doc(firestore, PUBLIC_CONFIG_PATH));
+  const ownerId = (cfg.exists() && cfg.data().userId) || DEFAULT_USER_ID;
+  const snap = await getDocs(query(collection(firestore, `savedGames/${ownerId}/games`), where('datasetName', '==', COUNTY_DATASET)));
+  const games = snap.docs.map((d) => {
+    const g = d.data();
+    return { ...g, gameId: d.id, gameDataCount: Object.keys(g.gameData || {}).length };
+  });
+  return games.length ? { [COUNTY_DATASET]: { games, isShared: true, isPublished: false, ownerId } } : {};
+}
 
 const ClubContext = createContext(null);
 
@@ -29,6 +45,12 @@ export function ClubProvider({ children }) {
   const [dataVersion, setDataVersion] = useState(0);
   const touched = useRef({});
   const [ownScouting, setOwnScouting] = useState(null); // users/{uid}.scouting when not in a club
+  const [ownStars, setOwnStars] = useState([]);         // users/{uid}.stars when not in a club
+  // users/{uid}: accountType ('player' | 'coach' | 'analyst') and joinSkipped, for the welcome steps
+  const [profile, setProfile] = useState({ uid: null, accountType: null, joinSkipped: false });
+  const [clubsCheckedFor, setClubsCheckedFor] = useState(null); // uid whose clubs loaded without an error
+  const [county, setCounty] = useState({ status: 'idle', datasets: {} });
+  const countyAsked = useRef(false);
 
   useEffect(() => onAuthStateChanged(getAuth(), setUser), []);
 
@@ -39,6 +61,7 @@ export function ClubProvider({ children }) {
       const res = await getMyClubs(user);
       setClubs(res.clubs);
       setActiveClubId(res.activeClubId);
+      setClubsCheckedFor(user.uid);
     } catch (e) {
       console.warn('[ClubContext] could not load clubs', e);
     } finally {
@@ -100,15 +123,43 @@ export function ClubProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeClub?.id, (activeClub?.analystUids || []).join(','), EDIT_ROLES.includes(role) ? '' : (activeClub?.sharedDatasets || []).join('|'), role, dataVersion]);
 
-  // Your own scouting settings (used when you're not in a club)
+  // Your own scouting settings and starred players (used when you're not in a club)
+  const reloadProfile = useCallback(async () => {
+    const uid = getAuth().currentUser?.uid;
+    if (!uid) return;
+    const snap = await getDoc(doc(firestore, 'users', uid));
+    if (getAuth().currentUser?.uid !== uid) return; // someone else signed in meanwhile
+    const data = snap.exists() ? snap.data() : {};
+    setOwnScouting(data.scouting || null);
+    setOwnStars(Array.isArray(data.stars) ? data.stars : []);
+    setProfile({ uid, accountType: data.accountType || null, joinSkipped: !!data.joinSkipped });
+  }, []);
+
   useEffect(() => {
-    let cancelled = false;
-    if (!user) { setOwnScouting(null); return undefined; }
-    getDoc(doc(firestore, 'users', user.uid))
-      .then((snap) => { if (!cancelled) setOwnScouting(snap.exists() ? snap.data().scouting || null : null); })
-      .catch(() => { if (!cancelled) setOwnScouting(null); });
-    return () => { cancelled = true; };
+    setOwnStars([]);
+    setOwnScouting(null);
+    setProfile({ uid: null, accountType: null, joinSkipped: false });
+    if (user) reloadProfile().catch((e) => console.warn('[ClubContext] profile', e));
+  }, [user, reloadProfile]);
+
+  const saveProfile = useCallback(async (changes) => {
+    if (!user) return;
+    setProfile((p) => ({ ...p, ...changes }));
+    try { await setDoc(doc(firestore, 'users', user.uid), changes, { merge: true }); } catch (e) { console.warn('[ClubContext] profile', e); }
   }, [user]);
+
+  // Join with a typed code, or a pasted invite link
+  const joinClub = useCallback(async (text) => {
+    if (!user) throw new Error('Please sign in again.');
+    const link = String(text || '').match(/\/join\/([A-Za-z0-9]+)/);
+    const code = normaliseCode(link ? link[1] : text);
+    if (!code) throw new Error('Enter your club code.');
+    const invite = await getInvite(code);
+    if (!invite || !invite.active) throw new Error('That code isn\'t working. Check it, or ask your club for a new one.');
+    const res = await joinWithCode(user, code);
+    await refresh();
+    return res;
+  }, [user, refresh]);
 
   const scouting = useMemo(
     () => settingsFor(activeClub ? activeClub.scouting : ownScouting, activeClub),
@@ -151,10 +202,30 @@ export function ClubProvider({ children }) {
   }, [user]);
 
   const updateStars = useCallback(async (stars) => {
-    if (!user || !activeClub) return;
+    if (!user) return;
+    if (!activeClub) {
+      setOwnStars(stars);
+      try { await setDoc(doc(firestore, 'users', user.uid), { stars }, { merge: true }); } catch (e) { console.warn('[ClubContext] stars', e); }
+      return;
+    }
     setClubs((list) => list.map((c) => (c.id === activeClub.id ? { ...c, myMember: { ...c.myMember, stars } } : c)));
     try { await saveStars(activeClub.id, user.uid, stars); } catch (e) { console.warn('[ClubContext] stars', e); }
   }, [user, activeClub]);
+
+  // True only once we know: signed in, clubs loaded, and there are none
+  const hasNoClub = !!user && clubsCheckedFor === user.uid && !loading && clubs.length === 0;
+
+  const loadCounty = useCallback(async () => {
+    if (countyAsked.current) return;
+    countyAsked.current = true;
+    setCounty({ status: 'loading', datasets: {} });
+    try {
+      setCounty({ status: 'ready', datasets: await loadCountyDataset() });
+    } catch (e) {
+      console.warn('[ClubContext] could not load the county games', e);
+      setCounty({ status: 'error', datasets: {} });
+    }
+  }, []);
 
   const value = useMemo(() => ({
     user,
@@ -166,7 +237,16 @@ export function ClubProvider({ children }) {
     loading,
     canEdit: !activeClub || (EDIT_ROLES.includes(role) && status.active),
     isViewer: !!activeClub && !EDIT_ROLES.includes(role),
-    stars: activeClub?.myMember?.stars || [],
+    stars: activeClub ? (activeClub.myMember?.stars || []) : ownStars,
+    hasNoClub,
+    county,
+    loadCounty,
+    accountType: profile.accountType,
+    joinSkipped: profile.joinSkipped,
+    profileReady: !!user && profile.uid === user.uid,
+    reloadProfile,
+    saveProfile,
+    joinClub,
     clubDatasets: visibleClubDatasets,
     clubDataLoading,
     scouting,
@@ -177,7 +257,7 @@ export function ClubProvider({ children }) {
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars]);
+  }), [user, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, county, loadCounty, profile, reloadProfile, saveProfile, joinClub]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
@@ -185,17 +265,34 @@ export function ClubProvider({ children }) {
 export function useClub() {
   return useContext(ClubContext) || {
     user: null, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
-    loading: false, canEdit: true, isViewer: false, stars: [], clubDatasets: {}, clubDataLoading: false,
+    loading: false, canEdit: true, isViewer: false, stars: [], hasNoClub: false, county: { status: 'idle', datasets: {} }, loadCounty: () => {},
+    accountType: null, joinSkipped: false, profileReady: false, reloadProfile: async () => {}, saveProfile: async () => {}, joinClub: async () => {}, clubDatasets: {}, clubDataLoading: false,
     scouting: settingsFor(null, null), saveScouting: async () => {}, saveSharing: async () => {}, canSeeScouting: true,
     refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},
   };
 }
 
 // Datasets for Home, GAA Analysis and Saved Games:
-// the active club's games, or your own saved games if you're not in a club.
+// the active club's games, or your own saved games if you're not in a club,
+// or the county games if you have neither.
 export function useAnalysisData() {
   const saved = useContext(SavedGamesContext) || {};
   const club = useClub();
+  const { hasNoClub, county, loadCounty } = club;
+  const needsCounty = hasNoClub && saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
+  useEffect(() => { if (needsCounty) loadCounty(); }, [needsCounty, loadCounty]);
+
+  if (needsCounty && county.status !== 'error') {
+    return {
+      datasets: county.datasets,
+      loading: county.status !== 'ready',
+      fetchFullGameData: null,          // these games already carry their shots
+      sourceKey: 'county',
+      fromClub: false,
+      isCountyData: true,               // so pages can say these aren't the user's own games
+      nothingOwn: true,
+    };
+  }
   if (club.activeClub) {
     return {
       datasets: club.clubDatasets,
@@ -211,6 +308,7 @@ export function useAnalysisData() {
     fetchFullGameData: saved.fetchFullGameData,
     sourceKey: 'own',
     fromClub: false,
+    nothingOwn: needsCounty,            // no club and no saved games
   };
 }
 

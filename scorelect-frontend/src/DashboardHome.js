@@ -17,6 +17,7 @@ import {
   loadOneGame, loadDatasetGames, fixtureName, toPitchCoords,
 } from './components/gaaData';
 import useIsPhone from './components/useIsPhone';
+import Welcome from './components/ClubCode';
 import './DashboardHome.css';
 
 const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
@@ -177,11 +178,17 @@ const Skeleton = ({ h = 60 }) => <div className="hm-skeleton" style={{ height: h
 /* ============================== page ============================== */
 const DashboardHome = ({ selectedSport }) => {
   // Your club's games when you're in a club, otherwise your own saved games
-  const { datasets = {}, fetchFullGameData, loading, sourceKey } = useAnalysisData();
+  // (or the county games if you have neither)
+  const { datasets = {}, fetchFullGameData, loading, sourceKey, isCountyData = false, nothingOwn = false } = useAnalysisData();
   const club = useClub();
   const { scouting } = club;
   const viewer = club.isViewer;                 // coaches and players only view
-  const canTag = !viewer && club.canEdit;
+  // Players and coaches who haven't joined a club yet
+  const waitingForClub = club.hasNoClub && ['player', 'coach'].includes(club.accountType);
+  const canTag = !viewer && !waitingForClub && club.canEdit;
+  const [joinOpen, setJoinOpen] = useState(false);
+  const showWelcome = club.hasNoClub && nothingOwn && club.profileReady
+    && (joinOpen || !club.accountType || (waitingForClub && !club.joinSkipped));
   const { setLoadedCoords } = useContext(GameContext);
   const { calibrationModel } = useCalibrationModel();
   const navigate = useNavigate();
@@ -243,16 +250,19 @@ const DashboardHome = ({ selectedSport }) => {
   }, [isGAA, season, seasonKey, fetchFullGameData]);
 
   const summary = useMemo(
-    () => (seasonGames ? seasonSummary(seasonGames, calibrationModel, scouting) : cachedSummary),
-    [seasonGames, calibrationModel, cachedSummary, scouting]
+    () => {
+      if (!season) return null; // e.g. just joined or switched club, new games still loading
+      return seasonGames ? seasonSummary(seasonGames, calibrationModel, scouting) : cachedSummary;
+    },
+    [season, seasonGames, calibrationModel, cachedSummary, scouting]
   );
 
   // Keep it for the session (only once the scoring model has loaded)
   useEffect(() => {
     if (!seasonGames || !summary || !calibrationModel) return;
     writeStore(sessionStorage, seasonKey, summary);
-    if (summary.myTeam) writeStore(localStorage, MY_TEAM_KEY, summary.myTeam);
-  }, [seasonGames, summary, calibrationModel, seasonKey]);
+    if (summary.myTeam && !isCountyData) writeStore(localStorage, MY_TEAM_KEY, summary.myTeam);
+  }, [seasonGames, summary, calibrationModel, seasonKey, isCountyData]);
 
   const myTeam = summary?.myTeam || readStore(localStorage, MY_TEAM_KEY) || '';
 
@@ -311,7 +321,7 @@ const DashboardHome = ({ selectedSport }) => {
       {!isPhone && (
         <>
           <div className="hm-spacer" />
-          {isGAA && <button type="button" className={canTag ? 'hm-btn' : 'hm-btn hm-btn-hero'} onClick={() => analyse(null)}>{viewer ? 'Open GAA Analysis' : 'Analyse a dataset'}</button>}
+          {isGAA && <button type="button" className={canTag ? 'hm-btn' : 'hm-btn hm-btn-hero'} onClick={() => analyse(null)}>{viewer || waitingForClub ? 'Open GAA Analysis' : 'Analyse a dataset'}</button>}
           {canTag && <button type="button" className="hm-btn hm-btn-hero" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
         </>
       )}
@@ -323,12 +333,23 @@ const DashboardHome = ({ selectedSport }) => {
       {canTag && <button type="button" className="hm-btn hm-btn-hero hm-btn-block" onClick={tagNew}><span aria-hidden="true">+</span>Tag a new match</button>}
       <div className="hm-two">
         {isGAA && <button type="button" className="hm-btn" onClick={() => analyse(null)}>Analyse</button>}
-        {viewer
+        {viewer || waitingForClub
           ? <button type="button" className="hm-btn" onClick={() => navigate('/player-data-gaa')}>Player Data</button>
           : <button type="button" className="hm-btn" onClick={() => navigate('/saved-games')}>Saved games</button>}
       </div>
     </>
   );
+
+  /* ----- not in a club, nothing saved: who are you, and your club code ----- */
+  if (showWelcome) {
+    return (
+      <div className={pageClass}>
+        <header className="hm-header"><div className="hm-hello"><h1 className="hm-brand">Scorelect</h1></div></header>
+        <Welcome onDone={() => setJoinOpen(false)} />
+      </div>
+    );
+  }
+  const joinButton = waitingForClub && <button type="button" className="jc-btn is-primary" onClick={() => setJoinOpen(true)}>Enter club code</button>;
 
   /* ----- first-time / other sports ----- */
   if (!isGAA || (!loading && !gaaDatasets.length)) {
@@ -340,6 +361,12 @@ const DashboardHome = ({ selectedSport }) => {
           <section className="hm-card hm-start">
             <h2>No matches yet</h2>
             <p className="hm-muted">{club.activeClub?.name} hasn't saved any matches yet. They'll show here as soon as your analyst saves one.</p>
+          </section>
+        ) : waitingForClub ? (
+          <section className="hm-card hm-start">
+            <h2>Join your club to see your stats</h2>
+            <p className="hm-muted">Ask your coach or analyst for the club code.</p>
+            {joinButton}
           </section>
         ) : (
         <section className="hm-card hm-start">
@@ -360,11 +387,11 @@ const DashboardHome = ({ selectedSport }) => {
   const lastDate = dateOf(latestGame);
   const lastCard = (
     <section className="hm-card hm-last" aria-label="Last match">
-      <span className="hm-kicker">LAST MATCH{lastDate ? ` · ${fmtDay(lastDate).toUpperCase()}` : ''}</span>
+      <span className="hm-kicker">{isCountyData ? 'LATEST COUNTY MATCH' : 'LAST MATCH'}{lastDate ? ` · ${fmtDay(lastDate).toUpperCase()}` : ''}</span>
       {lastGame.status === 'loading' || loading ? (
         <><Skeleton h={70} /><Skeleton h={isPhone ? 150 : 90} /></>
       ) : !last ? (
-        <p className="hm-muted">Couldn't load your last match.</p>
+        <p className="hm-muted">Couldn't load {isCountyData ? 'this' : 'your last'} match.</p>
       ) : (
         <div className="hm-last-body">
           <div className="hm-last-main">
@@ -423,13 +450,13 @@ const DashboardHome = ({ selectedSport }) => {
   const seasonCard = (
     <section className="hm-card hm-season" aria-label="Season so far">
       <div className="hm-card-top">
-        <span className="hm-kicker">SEASON SO FAR{summary?.myTeam ? ` · ${summary.myTeam.toUpperCase()}` : ''}</span>
-        <label className="hm-ds-pick">
+        <span className="hm-kicker">{isCountyData ? 'COUNTY GAMES' : 'SEASON SO FAR'}{summary?.myTeam ? ` · ${summary.myTeam.toUpperCase()}` : ''}</span>
+        {!isCountyData && <label className="hm-ds-pick">
           <span className="hm-visually-hidden">Dataset</span>
           <select value={season?.name || ''} onChange={(e) => setSeasonName(e.target.value)}>
             {gaaDatasets.map((d) => <option key={d.name} value={d.name}>{d.name}</option>)}
           </select>
-        </label>
+        </label>}
       </div>
       {seasonStatus === 'error' ? (
         <p className="hm-muted">Couldn't load this dataset. Try another one, or open it in Analysis.</p>
@@ -457,7 +484,9 @@ const DashboardHome = ({ selectedSport }) => {
     <section className={isPhone ? 'hm-recent-phone' : 'hm-card hm-list-card'} aria-label="Recent games">
       <div className="hm-card-top">
         <h3>Recent games</h3>
-        <button type="button" className="hm-link" onClick={() => navigate('/saved-games')}>{isPhone ? 'Saved games →' : 'All saved games →'}</button>
+        {isCountyData
+          ? <button type="button" className="hm-link" onClick={() => analyse(null)}>All county games →</button>
+          : <button type="button" className="hm-link" onClick={() => navigate('/saved-games')}>{isPhone ? 'Saved games →' : 'All saved games →'}</button>}
       </div>
       {!summary ? (
         [0, 1, 2].map((i) => <Skeleton key={i} h={isPhone ? 60 : 40} />)
@@ -488,7 +517,7 @@ const DashboardHome = ({ selectedSport }) => {
   const scorersCard = (
     <section className="hm-card hm-list-card" aria-label="Top scorers">
       <div className="hm-card-top">
-        <h3>{isPhone ? 'Top scorers' : 'Top scorers this season'}</h3>
+        <h3>{isCountyData ? `Top scorers${summary?.myTeam ? ` · ${summary.myTeam}` : ''}` : isPhone ? 'Top scorers' : 'Top scorers this season'}</h3>
         <button type="button" className="hm-link" onClick={() => navigate('/player-data-gaa')}>{isPhone ? 'All →' : 'Player data →'}</button>
       </div>
       {!summary ? (
@@ -505,9 +534,9 @@ const DashboardHome = ({ selectedSport }) => {
     </section>
   );
 
-  // Players you starred in Player Data (only in a club)
+  // Players you starred in Player Data
   const starred = (club.stars || []).map((k) => summary?.allPlayers?.[k]).filter(Boolean);
-  const starsCard = club.activeClub && (club.stars || []).length > 0 && (
+  const starsCard = (club.stars || []).length > 0 && (
     <section className="hm-card hm-list-card hm-stars" aria-label="Your starred players">
       <div className="hm-card-top">
         <h3>★ Your starred players</h3>
@@ -519,15 +548,21 @@ const DashboardHome = ({ selectedSport }) => {
           <span className="hm-strong">{p.line}</span>
           <DiffPill value={p.diff} />
         </div>
-      )) : <p className="hm-muted hm-small">Your starred players aren't in {season?.name || 'this dataset'}.</p>}
+      )) : <p className="hm-muted hm-small">Your starred players aren't in {isCountyData ? 'the county games' : season?.name || 'this dataset'}.</p>}
     </section>
   );
-  const starHint = viewer && !(club.stars || []).length && (
+  const starHint = (viewer || waitingForClub) && !(club.stars || []).length && (
     <button type="button" className="hm-card hm-hint" onClick={() => navigate('/player-data-gaa')}>
       <span aria-hidden="true">☆</span><span><strong>Follow players</strong><small>Star players in Player Data and their scores show here.</small></span>
     </button>
   );
-  const clubBanner = !club.activeClub && club.user && !club.loading && (
+  const countyBanner = isCountyData && (
+    <div className="jc-banner" role="note">
+      <span><strong>These are county games, not your own.</strong> {waitingForClub ? 'Join your club to see your own stats.' : 'Tag and save a match to see your own here.'}</span>
+      {joinButton}
+    </div>
+  );
+  const clubBanner = !club.activeClub && club.user && !club.loading && !waitingForClub && (
     <button type="button" className="hm-card hm-hint" onClick={() => navigate('/club/new')}>
       <span aria-hidden="true">+</span><span><strong>Share your analysis with your panel</strong><small>Set up your club and invite players and coaches. They join free.</small></span>
     </button>
@@ -536,6 +571,7 @@ const DashboardHome = ({ selectedSport }) => {
   return (
     <div className={pageClass}>
       {header}
+      {countyBanner}
       {phoneActions}
       {clubBanner}
       {isPhone ? (

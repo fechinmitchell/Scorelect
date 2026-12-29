@@ -17,8 +17,10 @@ import {
   getShotCategory,
 } from './GAAPitchComponents';
 import {
-  evaluateShot, totalsFor, matchKey, resolveSource, loadShots,
+  evaluateShot, totalsFor, matchKey,
 } from './shotScoring';
+import useShots from './useShots';
+import { ExampleNote } from './ClubCode';
 import useIsPhone from './useIsPhone';
 
 import './TeamDetails.css';
@@ -208,41 +210,22 @@ export default function TeamDetails() {
   const pitchWrapRef = useRef(null);
   const { calibrationModel } = useCalibrationModel();
 
-  const passedUserId = state?.userId || null;
-  const passedGameIds = state?.gameIds || null;
-
   const [markerColors, setMarkerColors] = useState(() => readStored('teamDetailsMarkerColors', fallbackColors));
   const [actionMapping, setActionMapping] = useState(() => readStored('teamDetailsActionMapping', defaultMapping));
-  const [teamShots, setTeamShots] = useState([]);
   const [player, setPlayer] = useState('');
   const [action, setAction] = useState('');
   const [show, setShow] = useState('all');
   const [selected, setSelected] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
   const [pitchScale, setPitchScale] = useState(1);
 
-  /* ───── Fetch once per team / selection (settings changes no longer refetch) */
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        setLoading(true);
-        const src = await resolveSource({ userId: passedUserId, gameIds: passedGameIds });
-        const all = await loadShots(src.userId, src.gameIds);
-        if (cancelled) return;
-        const mine = all.filter(s => (s.team || '').toLowerCase() === String(teamName || '').toLowerCase());
-        setTeamShots(mine);
-      } catch (e) {
-        if (!cancelled) setError(e.message);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [teamName, passedUserId, passedGameIds]);
+  /* ───── This team's shots, from games you're allowed to see */
+  const { shots: allShots, loading, error, isExample } = useShots({ userId: state?.userId, gameIds: state?.gameIds });
+  const teamShots = useMemo(
+    () => allShots.filter(s => (s.team || '').toLowerCase() === String(teamName || '').toLowerCase()),
+    [allShots, teamName]
+  );
 
   /* ───── Each shot evaluated once (shared rules) */
   const evaluated = useMemo(
@@ -423,6 +406,8 @@ export default function TeamDetails() {
           </button>
         </div>
       </header>
+
+      {isExample && <ExampleNote />}
 
       <section className="tp-filterbar" aria-label="Filters">
         <label className="tp-field">

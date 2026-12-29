@@ -156,6 +156,7 @@ const SignUp = () => {
           {loading ? 'Creating account…' : invite ? `Create account and join ${invite.clubName}` : isAnalyst && plan === 'club' ? 'Create account, then set up my club' : 'Create free account'}
         </button>
         {!invite && ['player', 'coach'].includes(accountType) && <p className="au-fine">Next, you'll enter your club code.</p>}
+        {!invite && isAnalyst && plan === 'free' && <p className="au-fine">Next, you'll join your club or set one up.</p>}
         {!invite && isAnalyst && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
 
         <div className="au-switch">

@@ -6,13 +6,14 @@ import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { firestore } from './firebase';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
 import { useCalibrationModel } from './components/Model2026';
-import { useClub, starKey } from './components/ClubContext';
+import { useAnalysisData, useClub, starKey } from './components/ClubContext';
 import {
   evaluateShot, emptyTotals, addToTotals, finishTotals,
   matchKey, playerNameOf, teamOf, matchesYear, matchesShotType,
 } from './components/shotScoring';
 
 import './PlayerDataGAA.css';
+import './components/ClubCode.css';
 
 /*******************************************
  * CONSTANTS
@@ -177,11 +178,15 @@ function useFetchDatasetStructure(userId) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
+    setDatasetStructure([]); // don't leave the last source's datasets in the list
     async function fetchStructure() {
       if (!userId) { setLoading(false); return; }
+      setLoading(true);
       try {
         const gamesCollectionRef = collection(firestore, `savedGames/${userId}/games`);
         const snapshot = await getDocs(gamesCollectionRef);
+        if (cancelled) return;
         const structure = [];
 
         snapshot.docs.forEach(docSnap => {
@@ -207,10 +212,11 @@ function useFetchDatasetStructure(userId) {
       } catch (err) {
         console.error('Error fetching dataset structure:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     fetchStructure();
+    return () => { cancelled = true; };
   }, [userId]);
 
   return { datasetStructure, loading };
@@ -1009,8 +1015,7 @@ export default function PlayerDataGAA() {
   const { calibrationModel } = useCalibrationModel();
   const club = useClub();
   const inClub = !!club.activeClub;
-  const [dataSource, setDataSource] = useState('public');
-  const sourceChosen = useRef(false);
+  const [pickedSource, setPickedSource] = useState('');
   const [starredOnly, setStarredOnly] = useState(false);
   const [selectedDatasetName, setSelectedDatasetName] = useState('');
   const [selectedGameIds, setSelectedGameIds] = useState([]);
@@ -1033,40 +1038,55 @@ export default function PlayerDataGAA() {
   const [visibleCount, setVisibleCount] = useState(30);
   const [showSearch, setShowSearch] = useState(false);
 
-  // In a club, start on the club's games (unless you picked another source)
-  useEffect(() => {
-    if (inClub && !sourceChosen.current && dataSource !== 'club') { setDataSource('club'); setSelectedDatasetName(''); }
-    if (!inClub && dataSource === 'club') { setDataSource('public'); setSelectedDatasetName(''); }
-  }, [inClub, dataSource]);
-  const clubMode = inClub && dataSource === 'club';
+  // Which games you can look at:
+  // - in a club: the club's games (analysts can also pick their own)
+  // - signed in, no club, nothing saved: the example season
+  // - no club yet, but you have saved games: your own games
+  // Only the admin can open the public dataset.
+  const { datasets: analysisDatasets, isExample = false, loading: analysisLoading } = useAnalysisData();
+  const sourceOptions = useMemo(() => {
+    if (isExample) return [['example', 'Example']];
+    const opts = inClub ? [['club', 'Club']] : [];
+    if (!club.isViewer) opts.push(['own', 'My data']);
+    if (isAdmin) opts.splice(inClub ? opts.length : 0, 0, ['public', 'Public data']);
+    return opts;
+  }, [isExample, inClub, club.isViewer, isAdmin]);
+  // What you picked, or the first one if you haven't picked (or can't use it any more)
+  const dataSource = sourceOptions.some(([k]) => k === pickedSource) ? pickedSource : sourceOptions[0][0];
+  // Still finding out who you are or whether you're in a club: don't flash someone else's games
+  const waiting = !currentUser || (club.loading || (!inClub && analysisLoading));
+  const clubMode = dataSource === 'club';
+  // Club and example games are already loaded and carry their shots
+  const localMode = clubMode || dataSource === 'example';
+  const localDatasets = clubMode ? club.clubDatasets : analysisDatasets;
 
   // Determine active user ID based on data source
   const activeUserId = useMemo(() => {
-    if (clubMode) return club.activeClub.ownerUid;
+    if (clubMode) return club.activeClub?.ownerUid;
     if (dataSource === 'own' && currentUser) return currentUser.uid;
     return publicConfig?.userId || DEFAULT_USER_ID;
   }, [clubMode, club.activeClub, dataSource, currentUser, publicConfig]);
 
-  const fetchedStructure = useFetchDatasetStructure(clubMode ? null : activeUserId);
-  // The club's games are already loaded (ClubContext); same shape as the fetched structure
-  const clubStructure = useMemo(() => {
-    if (!clubMode) return [];
-    return Object.entries(club.clubDatasets || {})
+  const fetchedStructure = useFetchDatasetStructure(localMode || waiting ? null : activeUserId);
+  // Same shape as the fetched structure
+  const localStructure = useMemo(() => {
+    if (!localMode) return [];
+    return Object.entries(localDatasets || {})
       .map(([datasetName, d]) => ({
         datasetName,
         games: (d.games || []).map(g => ({ id: g.gameId, gameName: g.gameName, shotCount: g.gameDataCount || 0 })),
       }))
       .sort((a, b) => a.datasetName.localeCompare(b.datasetName));
-  }, [clubMode, club.clubDatasets]);
-  const datasetStructure = clubMode ? clubStructure : fetchedStructure.datasetStructure;
-  const structureLoading = clubMode ? club.clubDataLoading : fetchedStructure.loading;
+  }, [localMode, localDatasets]);
+  const datasetStructure = localMode ? localStructure : fetchedStructure.datasetStructure;
+  const structureLoading = waiting || (clubMode ? club.clubDataLoading : !localMode && fetchedStructure.loading);
   const currentDataset = useMemo(() => datasetStructure.find(d => d.datasetName === selectedDatasetName), [datasetStructure, selectedDatasetName]);
   const gamesInDataset = useMemo(() => currentDataset?.games || [], [currentDataset]);
-  const fetchedGames = useFetchMultipleGames(clubMode ? null : activeUserId, selectedGameIds);
-  const clubCombined = useMemo(() => {
-    if (!clubMode) return [];
+  const fetchedGames = useFetchMultipleGames(localMode || waiting ? null : activeUserId, selectedGameIds);
+  const localCombined = useMemo(() => {
+    if (!localMode) return [];
     const byId = {};
-    Object.values(club.clubDatasets || {}).forEach(d => (d.games || []).forEach(g => { byId[g.gameId] = g; }));
+    Object.values(localDatasets || {}).forEach(d => (d.games || []).forEach(g => { byId[g.gameId] = g; }));
     const shots = [];
     selectedGameIds.forEach(id => {
       const g = byId[id];
@@ -1074,27 +1094,19 @@ export default function PlayerDataGAA() {
       (g.gameData || []).forEach(shot => shots.push({ ...shot, _gameId: id, gameName: g.gameName || id, matchDate: shot.matchDate || g.matchDate || null }));
     });
     return shots;
-  }, [clubMode, club.clubDatasets, selectedGameIds]);
-  const combinedData = clubMode ? clubCombined : fetchedGames.combinedData;
-  const dataLoading = clubMode ? club.clubDataLoading : fetchedGames.loading;
+  }, [localMode, localDatasets, selectedGameIds]);
+  const combinedData = localMode ? localCombined : fetchedGames.combinedData;
+  const dataLoading = clubMode ? club.clubDataLoading : !localMode && fetchedGames.loading;
 
-  // Stars (club only): stored on your club membership, shared with Home
+  // Stars (club or example games), shared with Home
   const stars = useMemo(() => club.stars || [], [club.stars]);
   const toggleStar = useCallback((p) => {
     const k = starKey(p.team, p.player);
     club.updateStars(stars.includes(k) ? stars.filter(x => x !== k) : [...stars, k]);
   }, [club, stars]);
-  const sourceOptions = useMemo(() => {
-    const opts = [];
-    if (inClub) opts.push(['club', 'Club']);
-    opts.push(['public', 'Public data']);
-    if (currentUser && !club.isViewer) opts.push(['own', 'My data']);
-    return opts;
-  }, [inClub, currentUser, club.isViewer]);
-
   // Auto-select default dataset: AllIreland2025 or public config or first available
   useEffect(() => {
-    if (datasetStructure.length > 0 && !selectedDatasetName) {
+    if (datasetStructure.length > 0 && !datasetStructure.some(d => d.datasetName === selectedDatasetName)) {
       const defaultDs = datasetStructure.find(d => d.datasetName === DEFAULT_DATASET);
       if (defaultDs) {
         setSelectedDatasetName(DEFAULT_DATASET);
@@ -1118,9 +1130,8 @@ export default function PlayerDataGAA() {
 
   // Switching between public data and my data starts from that source's default dataset
   const handleDataSource = useCallback((src) => {
-    sourceChosen.current = true;
     if (src === dataSource) return;
-    setDataSource(src);
+    setPickedSource(src);
     setSelectedDatasetName('');
     setSelectedTeam('All');
   }, [dataSource]);
@@ -1171,14 +1182,14 @@ export default function PlayerDataGAA() {
 
   const rows = useMemo(() => {
     const sorted = filterAndSort(formattedLeaderboard, { search, sortKey, sortDir, perGame });
-    return clubMode && starredOnly ? sorted.filter(p => stars.includes(starKey(p.team, p.player))) : sorted;
-  }, [formattedLeaderboard, search, sortKey, sortDir, perGame, clubMode, starredOnly, stars]);
+    return localMode && starredOnly ? sorted.filter(p => stars.includes(starKey(p.team, p.player))) : sorted;
+  }, [formattedLeaderboard, search, sortKey, sortDir, perGame, localMode, starredOnly, stars]);
   // Phone: starred players pinned at the top
   const phoneRows = useMemo(() => {
-    if (!clubMode || starredOnly || !stars.length) return rows;
+    if (!localMode || starredOnly || !stars.length) return rows;
     const isStar = p => stars.includes(starKey(p.team, p.player));
     return [...rows.filter(isStar), ...rows.filter(p => !isStar(p))];
-  }, [rows, clubMode, starredOnly, stars]);
+  }, [rows, localMode, starredOnly, stars]);
 
   // Phone: start the list from the top whenever what's shown changes
   useEffect(() => { setVisibleCount(30); }, [formattedLeaderboard, search, sortKey, sortDir, perGame]);
@@ -1242,6 +1253,12 @@ export default function PlayerDataGAA() {
     </>
   );
 
+  const exampleNote = isExample && (
+    <div className="jc-banner" role="note">
+      <span><strong>This is an example, using Kerry's 2025 championship.</strong> Once you join a club you'll see its players here instead.</span>
+    </div>
+  );
+
   const modals = (
     <>
       <CalibrationModal isOpen={showCalibration} onClose={() => setShowCalibration(false)} stats={stats} calibrationModel={calibrationModel} />
@@ -1272,12 +1289,13 @@ export default function PlayerDataGAA() {
           )}
         </header>
 
+        {exampleNote}
         <button type="button" className="pdg-m-filterbar" onClick={() => setShowFilters(true)}>
           <Icon d="M4 6h16M7 12h10M10 18h4" size={20} />
           <span className="pdg-m-filterbar-text">
             <strong>{selectedDatasetName || 'Choose a dataset'} · {selectedGameIds.length} {selectedGameIds.length === 1 ? 'game' : 'games'}</strong>
             <span>
-              {dataSource === 'club' ? (club.activeClub?.name || 'Club') : dataSource === 'public' ? 'Public data' : 'My data'} · {selectedYear === 'All' ? 'All years' : selectedYear} · {selectedTeam === 'All' ? 'All teams' : selectedTeam} · {shotType === 'all' ? 'All shots' : shotTypeLabel}
+              {dataSource === 'club' ? (club.activeClub?.name || 'Club') : dataSource === 'example' ? 'Example' : dataSource === 'public' ? 'Public data' : 'My data'} · {selectedYear === 'All' ? 'All years' : selectedYear} · {selectedTeam === 'All' ? 'All teams' : selectedTeam} · {shotType === 'all' ? 'All shots' : shotTypeLabel}
             </span>
           </span>
           <span className="pdg-m-filterbar-badge">Filters{activeFilterCount ? ` · ${activeFilterCount}` : ''}</span>
@@ -1334,24 +1352,24 @@ export default function PlayerDataGAA() {
             )}
 
             <section className="pdg-m-list" aria-label="Leaderboard">
-              {clubMode && (
+              {localMode && (
                 <button type="button" className={`pdg-star-filter is-phone ${starredOnly ? 'is-on' : ''}`} aria-pressed={starredOnly} onClick={() => setStarredOnly(v => !v)}>
                   ★ Starred only{stars.length ? ` (${stars.length})` : ''}
                 </button>
               )}
               {phoneRows.slice(0, visibleCount).map((p, i) => {
-                const starred = clubMode && stars.includes(starKey(p.team, p.player));
-                const firstOther = clubMode && !starredOnly && stars.length > 0 && !starred && (i === 0 || stars.includes(starKey(phoneRows[i - 1].team, phoneRows[i - 1].player)));
+                const starred = localMode && stars.includes(starKey(p.team, p.player));
+                const firstOther = localMode && !starredOnly && stars.length > 0 && !starred && (i === 0 || stars.includes(starKey(phoneRows[i - 1].team, phoneRows[i - 1].player)));
                 return (
                   <React.Fragment key={`${p.team}__${p.player}`}>
-                    {clubMode && !starredOnly && stars.length > 0 && i === 0 && starred && <span className="pdg-m-section is-star">★ Starred · shown first</span>}
+                    {localMode && !starredOnly && stars.length > 0 && i === 0 && starred && <span className="pdg-m-section is-star">★ Starred · shown first</span>}
                     {firstOther && <span className="pdg-m-section">Everyone</span>}
                     <PhonePlayerCard
                       p={p}
                       rank={rows.indexOf(p) + 1}
                       perGame={perGame}
                       starred={starred}
-                      onStar={clubMode ? () => toggleStar(p) : null}
+                      onStar={localMode ? () => toggleStar(p) : null}
                       onOpen={() => setOpenPlayerKey(`${p.team}__${p.player}`)}
                     />
                   </React.Fragment>
@@ -1432,6 +1450,7 @@ export default function PlayerDataGAA() {
         </div>
       </header>
 
+      {exampleNote}
       <section className="pdg-filterbar" aria-label="Filters">
         {sourceOptions.length > 1 && (
           <Segmented options={sourceOptions} value={dataSource} onChange={handleDataSource} />
@@ -1504,7 +1523,7 @@ export default function PlayerDataGAA() {
             sortDir={sortDir}
             onSort={handleSort}
             stars={stars}
-            onStar={clubMode ? toggleStar : null}
+            onStar={localMode ? toggleStar : null}
             starredOnly={starredOnly}
             setStarredOnly={setStarredOnly}
           />

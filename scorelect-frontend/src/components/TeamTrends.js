@@ -10,8 +10,10 @@ import { useCalibrationModel } from './Model2026';
 import {
   evaluateShot, emptyTotals, addToTotals, finishTotals, totalsFor,
   matchKey, playerNameOf, teamOf, matchesYear, matchesShotType,
-  opponentOf, resolveSource, loadShots,
+  opponentOf,
 } from './shotScoring';
+import useShots from './useShots';
+import { ExampleNote } from './ClubCode';
 import useIsPhone from './useIsPhone';
 import './TeamPages.css';
 
@@ -85,35 +87,14 @@ export default function TeamTrends() {
   const isPhone = useIsPhone();
   const { calibrationModel } = useCalibrationModel();
 
-  const [allShots, setAllShots] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  // Only games you're allowed to see, even if the page is opened from a link
+  const { shots: allShots, loading, error, isExample, replaced } = useShots({ userId: state?.userId, gameIds: state?.gameIds });
   const [selectedTeam, setSelectedTeam] = useState(state?.teamName || '');
   const [selectedPlayer, setSelectedPlayer] = useState(state?.playerName || '');
   const [viewId, setViewId] = useState('score');
   // Player Data's year / shot-type filters come across so the totals match its row
   const [year, setYear] = useState(state?.year || 'All');
   const [shotType, setShotType] = useState(state?.shotType || 'all');
-
-  const passedUserId = state?.userId || null;
-  const passedGameIds = state?.gameIds || null;
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        setLoading(true);
-        const src = await resolveSource({ userId: passedUserId, gameIds: passedGameIds });
-        const shots = await loadShots(src.userId, src.gameIds);
-        if (!cancelled) setAllShots(shots);
-      } catch (e) {
-        if (!cancelled) setError(e.message);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [passedUserId, passedGameIds]);
 
   const teams = useMemo(() => {
     const set = new Set();
@@ -122,8 +103,11 @@ export default function TeamTrends() {
   }, [allShots]);
 
   useEffect(() => {
-    if (!selectedTeam && teams.length) setSelectedTeam(teams[0]);
-  }, [teams, selectedTeam]);
+    if (!teams.length) return;
+    if (!selectedTeam) setSelectedTeam(teams[0]);
+    // The games it was opened with aren't yours to see any more: start on a team that is
+    else if (replaced && !teams.includes(selectedTeam)) { setSelectedTeam(teams[0]); setSelectedPlayer(''); }
+  }, [teams, selectedTeam, replaced]);
 
   // Shots for this team (and player), after Player Data's filters
   const teamShots = useMemo(
@@ -229,6 +213,8 @@ export default function TeamTrends() {
           </label>
         </div>
       </header>
+
+      {isExample && <ExampleNote />}
 
       {filtersActive && (
         <div className="tp-note" role="status">

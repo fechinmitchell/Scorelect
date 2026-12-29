@@ -7,6 +7,7 @@ import Swal from 'sweetalert2';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { SavedGamesContext } from './SavedGamesContext';
+import EXAMPLE from './example_games.json';
 import { settingsFor, saveScoutingSettings, classifyGame } from './scouting';
 import {
   ADMIN_EMAILS, EDIT_ROLES, clubStatus, getInvite, getMyClubs, joinWithCode, normaliseCode, loadClubDatasets, saveSharedDatasets,
@@ -14,26 +15,18 @@ import {
 } from './clubs';
 
 export const PENDING_INVITE_KEY = 'scorelect.pendingInvite';
-const GUEST_KEY = 'scorelect.guest'; // looking around without an account, until the tab is closed
 const SWAL = { background: '#1a1a2e', color: '#ffffff', confirmButtonColor: '#8b5cf6' };
 
-// An example team's season (Kerry 2025), shown to anyone who isn't in a club and has no games of their own, and to people
-// looking around without an account. They ship with the app (public/county_games.json), so
-// visitors don't need any access to the database.
-export const COUNTY_DATASET = 'Kerry 2025 (example)';
-
-async function loadCountyDataset() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const response = await fetch(`${process.env.PUBLIC_URL || ''}/county_games.json`, { signal: controller.signal });
-    if (!response.ok) throw new Error(`county_games.json: ${response.status}`);
-    const { games } = await response.json();
-    return { [COUNTY_DATASET]: { games: games.map((g) => ({ ...g, gameDataCount: g.gameData.length })), isShared: true, isPublished: false } };
-  } finally {
-    clearTimeout(timer);
-  }
-}
+// An example team's season, shown to someone who has signed in but isn't in a club and has no
+// saved games of their own. It goes away as soon as they join a club or save a game.
+export const EXAMPLE_DATASET = 'Kerry 2025 (example)';
+const EXAMPLE_DATASETS = {
+  [EXAMPLE_DATASET]: {
+    games: EXAMPLE.games.map((g) => ({ ...g, gameDataCount: g.gameData.length })),
+    isShared: true,
+    isPublished: false,
+  },
+};
 
 const ClubContext = createContext(null);
 
@@ -45,6 +38,7 @@ export function ClubProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [clubDatasets, setClubDatasets] = useState({});
   const [clubDataLoading, setClubDataLoading] = useState(false);
+  const [clubDataFor, setClubDataFor] = useState(null); // id of the club whose games have loaded
   const [dataVersion, setDataVersion] = useState(0);
   const touched = useRef({});
   const [ownScouting, setOwnScouting] = useState(null); // users/{uid}.scouting when not in a club
@@ -52,25 +46,13 @@ export function ClubProvider({ children }) {
   // users/{uid}: accountType ('player' | 'coach' | 'analyst') and joinSkipped, for the welcome steps
   const [profile, setProfile] = useState({ uid: null, accountType: null, joinSkipped: false });
   const [clubsCheckedFor, setClubsCheckedFor] = useState(null); // uid whose clubs loaded without an error
-  const [county, setCounty] = useState({ status: 'idle', datasets: {} });
-  const countyAsked = useRef(false);
 
   const [authReady, setAuthReady] = useState(false); // true once we know whether anyone is signed in
-
-  const [guestChosen, setGuestChosen] = useState(() => {
-    try { return sessionStorage.getItem(GUEST_KEY) === '1'; } catch { return false; }
-  });
-  const setGuest = useCallback((on) => {
-    try { if (on) sessionStorage.setItem(GUEST_KEY, '1'); else sessionStorage.removeItem(GUEST_KEY); } catch { /* ignore */ }
-    setGuestChosen(on);
-  }, []);
 
   useEffect(() => onAuthStateChanged(getAuth(), (u) => {
     setUser(u);
     setAuthReady(true);
-    if (u) setGuest(false);
-  }), [setGuest]);
-  const isGuest = authReady && !user && guestChosen;
+  }), []);
 
   const refresh = useCallback(async () => {
     if (!user) { setClubs([]); setActiveClubId(null); setLoading(false); return; }
@@ -135,7 +117,7 @@ export function ClubProvider({ children }) {
     loadClubDatasets(activeClub, { editor: EDIT_ROLES.includes(role) })
       .then((d) => { if (!cancelled) setClubDatasets(d); })
       .catch((e) => { console.warn('[ClubContext] club data', e); if (!cancelled) setClubDatasets({}); })
-      .finally(() => { if (!cancelled) setClubDataLoading(false); });
+      .finally(() => { if (!cancelled) { setClubDataLoading(false); setClubDataFor(activeClub.id); } });
     return () => { cancelled = true; };
     // reload when the club, its analysts or the "reload" counter change
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -233,23 +215,9 @@ export function ClubProvider({ children }) {
   // True only once we know: signed in, clubs loaded, and there are none
   const hasNoClub = !!user && clubsCheckedFor === user.uid && !loading && clubs.length === 0;
 
-  const loadCounty = useCallback(async () => {
-    if (countyAsked.current) return;
-    countyAsked.current = true;
-    setCounty({ status: 'loading', datasets: {} });
-    try {
-      setCounty({ status: 'ready', datasets: await loadCountyDataset() });
-    } catch (e) {
-      console.warn('[ClubContext] could not load the county games', e);
-      setCounty({ status: 'error', datasets: {} });
-    }
-  }, []);
-
   const value = useMemo(() => ({
     user,
     authReady,
-    isGuest,
-    startGuest: () => setGuest(true),
     isAdmin,
     clubs,
     activeClub,
@@ -260,8 +228,6 @@ export function ClubProvider({ children }) {
     isViewer: !!activeClub && !EDIT_ROLES.includes(role),
     stars: activeClub ? (activeClub.myMember?.stars || []) : ownStars,
     hasNoClub,
-    county,
-    loadCounty,
     accountType: profile.accountType,
     joinSkipped: profile.joinSkipped,
     profileReady: !!user && profile.uid === user.uid,
@@ -269,7 +235,7 @@ export function ClubProvider({ children }) {
     saveProfile,
     joinClub,
     clubDatasets: visibleClubDatasets,
-    clubDataLoading,
+    clubDataLoading: clubDataLoading || (!!activeClub && clubDataFor !== activeClub.id),
     scouting,
     saveScouting,
     saveSharing,
@@ -278,15 +244,15 @@ export function ClubProvider({ children }) {
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, authReady, isGuest, setGuest, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, county, loadCounty, profile, reloadProfile, saveProfile, joinClub]);
+  }), [user, authReady, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, clubDataFor, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, profile, reloadProfile, saveProfile, joinClub]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
 
 export function useClub() {
   return useContext(ClubContext) || {
-    user: null, authReady: false, isGuest: false, startGuest: () => {}, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
-    loading: false, canEdit: true, isViewer: false, stars: [], hasNoClub: false, county: { status: 'idle', datasets: {} }, loadCounty: () => {},
+    user: null, authReady: false, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
+    loading: false, canEdit: true, isViewer: false, stars: [], hasNoClub: false,
     accountType: null, joinSkipped: false, profileReady: false, reloadProfile: async () => {}, saveProfile: async () => {}, joinClub: async () => {}, clubDatasets: {}, clubDataLoading: false,
     scouting: settingsFor(null, null), saveScouting: async () => {}, saveSharing: async () => {}, canSeeScouting: true,
     refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},
@@ -299,20 +265,20 @@ export function useClub() {
 export function useAnalysisData() {
   const saved = useContext(SavedGamesContext) || {};
   const club = useClub();
-  const { hasNoClub, isGuest, county, loadCounty } = club;
-  const nothingSaved = saved.loading === false && !saved.fetchError && Object.keys(saved.datasets || {}).length === 0;
-  const needsCounty = isGuest || (hasNoClub && nothingSaved);
-  useEffect(() => { if (needsCounty) loadCounty(); }, [needsCounty, loadCounty]);
+  // Players and coaches don't save games, so they needn't wait for the saved games to load.
+  // Anyone else might have some, so only show the example once we know they haven't.
+  const viewerWithoutClub = ['player', 'coach'].includes(club.accountType);
+  const showExample = club.hasNoClub && Object.keys(saved.datasets || {}).length === 0
+    && (viewerWithoutClub || (saved.loading === false && !saved.fetchError));
 
-  if (needsCounty && county.status !== 'error') {
+  if (showExample) {
     return {
-      datasets: county.datasets,
-      loading: county.status !== 'ready',
+      datasets: EXAMPLE_DATASETS,
+      loading: false,
       fetchFullGameData: null,          // these games already carry their shots
-      sourceKey: 'county',
+      sourceKey: 'example',
       fromClub: false,
-      isCountyData: true,               // the example team, so pages can say these aren't the user's own games
-      nothingOwn: true,
+      isExample: true,                  // so pages can say these aren't the user's own games
     };
   }
   if (club.activeClub) {
@@ -326,11 +292,10 @@ export function useAnalysisData() {
   }
   return {
     datasets: saved.datasets || {},
-    loading: !isGuest && (!!saved.loading || club.loading),
+    loading: !!saved.loading || club.loading,
     fetchFullGameData: saved.fetchFullGameData,
     sourceKey: 'own',
     fromClub: false,
-    nothingOwn: needsCounty,            // no club and no saved games
   };
 }
 

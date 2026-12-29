@@ -23,6 +23,7 @@ import {
 } from './gaaData';
 import useIsPhone from './useIsPhone';
 import './GAAAnalysisDashboard.css';
+import './ClubCode.css';
 
 /* ============================== constants ============================== */
 const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
@@ -613,8 +614,9 @@ export default function GAAAnalysisDashboard() {
   const { currentUser, loading: authLoading } = useAuth();
   const { userRole } = useUser() || {};
   // Your club's games when you're in a club, otherwise your own saved games
+  // (or the example season if you have neither)
   const savedCtx = useAnalysisData();
-  const { datasets = {}, fetchFullGameData, sourceKey } = savedCtx;
+  const { datasets = {}, fetchFullGameData, sourceKey, isExample = false } = savedCtx;
   const { calibrationModel } = useCalibrationModel();
 
   const passed = location.state || {};
@@ -720,13 +722,13 @@ export default function GAAAnalysisDashboard() {
         return;
       }
       if (!failed.length) cacheRef.current[cacheKey] = games;
-      try { localStorage.setItem(LAST_DATASET_KEY, selected); } catch { /* private mode */ }
+      if (!isExample) { try { localStorage.setItem(LAST_DATASET_KEY, selected); } catch { /* private mode */ } }
       if (failed.length) {
         Swal.fire({ toast: true, position: 'top', timer: 4500, showConfirmButton: false, icon: 'warning', title: `${failed.length} of ${failed.length + games.length} games could not be loaded`, ...SWAL });
       }
     })();
     return () => { cancelled = true; };
-  }, [selected, datasets, fetchFullGameData, reloadKey, sourceKey]);
+  }, [selected, datasets, fetchFullGameData, reloadKey, sourceKey, isExample]);
 
   const chooseDataset = (name) => {
     if (name === selected) return;
@@ -1031,6 +1033,12 @@ export default function GAAAnalysisDashboard() {
     </section>
   );
 
+  const exampleNote = isExample && selected !== UPLOAD_KEY && (
+    <div className="jc-banner" role="note">
+      <span><strong>This is an example, using Kerry's 2025 championship.</strong> Once you join a club you'll see its games here instead.</span>
+    </div>
+  );
+
   /* ============================== layouts ============================== */
   const laptop = (
     <>
@@ -1055,6 +1063,7 @@ export default function GAAAnalysisDashboard() {
         <button type="button" className="gd-btn" onClick={openReport} disabled={!shots.length}>{iconDownload}Report / PDF</button>
         <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
       </header>
+      {exampleNote}
 
       {noData && !stillLooking ? emptyState : showLoading ? loadingState : loadError ? errorState : (
         <>
@@ -1107,6 +1116,7 @@ export default function GAAAnalysisDashboard() {
         <button type="button" className="gd-icon-btn" onClick={openReport} disabled={!shots.length} aria-label="Report and PDF">{iconDownload}</button>
         <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
       </header>
+      {exampleNote}
 
       <button type="button" className="gd-data-button" onClick={() => setDataSheetOpen(true)}>
         <span className="gd-data-icon">{iconData}</span>
@@ -1172,7 +1182,7 @@ export default function GAAAnalysisDashboard() {
           <h2>Choose data</h2>
           <button type="button" className="gd-link-btn" onClick={() => setDataSheetOpen(false)}>Done</button>
         </div>
-        {datasetNames.length > 0 && <div className="gd-sheet-label">YOUR SAVED DATASETS</div>}
+        {datasetNames.length > 0 && <div className="gd-sheet-label">{isExample ? 'EXAMPLE' : 'YOUR SAVED DATASETS'}</div>}
         <div className="gd-dataset-list">
           {datasetNames.map((n) => (
             <button key={n} type="button" className={`gd-dataset ${selected === n ? 'is-on' : ''}`} onClick={() => { chooseDataset(n); setDataSheetOpen(false); }}>

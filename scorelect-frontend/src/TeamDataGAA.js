@@ -6,7 +6,11 @@ import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { firestore } from './firebase';
 import { getAuth } from 'firebase/auth';
 import axios from 'axios';
-import { useCalibrationModel, calculateXP, calculateXG, _engineerFeatures } from './components/Model2026';
+import { useCalibrationModel } from './components/Model2026';
+import { evaluateShot, matchKey, matchesYear, teamOf } from './components/shotScoring';
+
+import { useAnalysisData, useClub } from './components/ClubContext';
+import { ExampleNote } from './components/ClubCode';
 
 import './TeamDataGAA.css';
 
@@ -19,11 +23,6 @@ const DEFAULT_USER_ID = 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2';
 const DEFAULT_DATASET = 'AllIreland2025';
 const BASE_API_URL = process.env.REACT_APP_API_URL || 'https://scorelect.onrender.com';
 
-// GAA pitch dimensions
-const GOAL_X = 145;
-const GOAL_Y = 44;
-const MIDLINE_X = 72.5;
-
 /*******************************************
  * HELPER: parseJSONNoNaN
  *******************************************/
@@ -35,36 +34,6 @@ function parseJSONNoNaN(response) {
       .replace(/\b-Infinity\b/g, '-999999999');
     return JSON.parse(safeText);
   });
-}
-
-/*******************************************
- * HELPER: translateShotToOneSide
- *******************************************/
-function translateShotToOneSide(shot, halfLineX, goalX, goalY) {
-  const targetGoal = shot.side === 'Left' ? { x: 0, y: goalY } : { x: goalX, y: goalY };
-  const dx = (shot.x || 0) - targetGoal.x;
-  const dy = (shot.y || 0) - targetGoal.y;
-  const distMeters = Math.sqrt(dx * dx + dy * dy);
-  return { ...shot, distMeters: Math.max(0, distMeters) };
-}
-
-
-
-function calculateTwoPointerValue(action, distanceMeters) {
-  const act = String(action || '').toLowerCase().trim();
-  if (act === 'goal' || act === 'penalty goal') return 3;
-  const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive'];
-  const isScoringShot = scoringActions.some(a => act.includes(a));
-  if (!isScoringShot) return 1;
-  const isFrom45 = act.includes('45') || act.includes('fortyfive');
-  if (isFrom45) return 1;
-  if (distanceMeters >= 40) return 2;
-  return 1;
-}
-
-function getMatchTeams(gameName = '') {
-  const parts = String(gameName).split('_');
-  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : gameName;
 }
 
 /*******************************************
@@ -260,15 +229,18 @@ function useFetchDatasetStructure(userId) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
+    setDatasetStructure([]); // don't leave the last source's datasets in the list
     async function fetchStructure() {
       if (!userId) {
         setLoading(false);
         return;
       }
-      
+      setLoading(true);
       try {
         const gamesCollectionRef = collection(firestore, `savedGames/${userId}/games`);
         const snapshot = await getDocs(gamesCollectionRef);
+        if (cancelled) return;
         
         const datasets = {};
         
@@ -301,11 +273,12 @@ function useFetchDatasetStructure(userId) {
       } catch (err) {
         console.error('Error fetching dataset structure:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
     
     fetchStructure();
+    return () => { cancelled = true; };
   }, [userId]);
 
   return { datasetStructure, loading };
@@ -319,13 +292,14 @@ function useFetchMultipleGames(userId, gameIds) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     async function fetchGames() {
       if (!userId || gameIds.length === 0) {
         setCombinedData([]);
         setLoading(false);
         return;
       }
-
+      setLoading(true);
       try {
         const allData = [];
         
@@ -349,15 +323,16 @@ function useFetchMultipleGames(userId, gameIds) {
           }
         }
         
-        setCombinedData(allData);
+        if (!cancelled) setCombinedData(allData);
       } catch (err) {
         console.error('Error fetching games:', err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
     fetchGames();
+    return () => { cancelled = true; };
   }, [userId, gameIds]);
 
   return { combinedData, loading };
@@ -454,13 +429,14 @@ function MiniLeaderboard({
  * MAIN COMPONENT
  *******************************************/
 function TeamDataGAA() {
-  const auth = getAuth();
-  const currentUser = auth.currentUser;
+  const club = useClub();
+  const currentUser = club.user;
+  const inClub = !!club.activeClub;
   const { calibrationModel } = useCalibrationModel();
-  const isAdmin = currentUser && ADMIN_USERS.includes(currentUser.uid);
+  const isAdmin = !!currentUser && ADMIN_USERS.includes(currentUser.uid);
   
   const { config: publicConfig, loading: configLoading } = useFetchPublicConfig();
-  const [dataSource, setDataSource] = useState('public');
+  const [pickedSource, setPickedSource] = useState('');
   const [selectedDatasetName, setSelectedDatasetName] = useState('');
   const [selectedGameIds, setSelectedGameIds] = useState([]);
   const [selectedYear, setSelectedYear] = useState('All');
@@ -481,19 +457,65 @@ function TeamDataGAA() {
     setActiveModel(model || null);
   }, []);
 
+  // Which games you can look at:
+  // - in a club: the club's games (analysts can also pick their own)
+  // - signed in, no club, nothing saved: the example season
+  // - no club yet, but you have saved games: your own games
+  // Only the admin can open the public dataset.
+  const { datasets: analysisDatasets, isExample = false, loading: analysisLoading } = useAnalysisData();
+  const sourceOptions = useMemo(() => {
+    if (isExample) return [['example', 'Example']];
+    const opts = inClub ? [['club', 'Club']] : [];
+    if (!club.isViewer) opts.push(['own', 'My data']);
+    if (isAdmin) opts.splice(inClub ? opts.length : 0, 0, ['public', 'Public data']);
+    return opts;
+  }, [isExample, inClub, club.isViewer, isAdmin]);
+  // What you picked, or the first one if you haven't picked (or can't use it any more)
+  const dataSource = sourceOptions.some(([k]) => k === pickedSource) ? pickedSource : sourceOptions[0][0];
+  // Still finding out who you are or whether you're in a club: don't flash someone else's games
+  const waiting = !currentUser || (club.loading || (!inClub && analysisLoading));
+  const clubMode = dataSource === 'club';
+  // Club and example games are already loaded and carry their shots
+  const localMode = clubMode || dataSource === 'example';
+  const localDatasets = clubMode ? club.clubDatasets : analysisDatasets;
+
   // Determine active user ID based on data source
   const activeUserId = useMemo(() => {
+    if (clubMode) return club.activeClub?.ownerUid;
     if (dataSource === 'own' && currentUser) return currentUser.uid;
     return publicConfig?.userId || DEFAULT_USER_ID;
-  }, [dataSource, currentUser, publicConfig]);
+  }, [clubMode, club.activeClub, dataSource, currentUser, publicConfig]);
 
-  const { datasetStructure, loading: structureLoading } = useFetchDatasetStructure(activeUserId);
+  const fetchedStructure = useFetchDatasetStructure(localMode || waiting ? null : activeUserId);
+  const localStructure = useMemo(() => {
+    if (!localMode) return [];
+    return Object.entries(localDatasets || {}).map(([datasetName, d]) => ({
+      datasetName,
+      games: (d.games || []).map(g => ({
+        id: g.gameId, name: g.gameName || g.gameId, gameName: g.gameName || g.gameId,
+        matchDate: g.matchDate || null, sport: g.sport || 'GAA', shotCount: g.gameDataCount || 0,
+      })),
+    })).sort((a, b) => a.datasetName.localeCompare(b.datasetName));
+  }, [localMode, localDatasets]);
+  const datasetStructure = localMode ? localStructure : fetchedStructure.datasetStructure;
+  const structureLoading = waiting || (clubMode ? club.clubDataLoading : !localMode && fetchedStructure.loading);
   const currentDataset = useMemo(() => 
     datasetStructure.find(d => d.datasetName === selectedDatasetName), 
     [datasetStructure, selectedDatasetName]
   );
   const gamesInDataset = currentDataset?.games || [];
-  const { combinedData, loading: dataLoading } = useFetchMultipleGames(activeUserId, selectedGameIds);
+  const fetchedGames = useFetchMultipleGames(localMode || waiting ? null : activeUserId, selectedGameIds);
+  const localCombined = useMemo(() => {
+    if (!localMode) return [];
+    return Object.values(localDatasets || {})
+      .flatMap(d => d.games || [])
+      .filter(g => selectedGameIds.includes(g.gameId))
+      .flatMap(g => (g.gameData || []).map(shot => ({
+        ...shot, gameName: g.gameName || g.gameId, matchDate: g.matchDate || null, gameId: g.gameId,
+      })));
+  }, [localMode, localDatasets, selectedGameIds]);
+  const combinedData = localMode ? localCombined : fetchedGames.combinedData;
+  const dataLoading = !localMode && fetchedGames.loading;
 
   // Reset model when data changes
   useEffect(() => {
@@ -501,21 +523,13 @@ function TeamDataGAA() {
     setActiveModel(null);
   }, [selectedDatasetName, selectedGameIds]);
 
-  // Auto-select default dataset
+  // Auto-select default dataset (also when the one selected isn't in this source)
   useEffect(() => {
-    if (datasetStructure.length > 0 && !selectedDatasetName) {
-      const defaultDs = datasetStructure.find(d => d.datasetName === DEFAULT_DATASET);
-      if (defaultDs) {
-        setSelectedDatasetName(DEFAULT_DATASET);
-      } else if (dataSource === 'public' && publicConfig?.datasetName) {
-        const configDs = datasetStructure.find(d => d.datasetName === publicConfig.datasetName);
-        if (configDs) {
-          setSelectedDatasetName(publicConfig.datasetName);
-        }
-      } else {
-        setSelectedDatasetName(datasetStructure[0].datasetName);
-      }
-    }
+    if (!datasetStructure.length || datasetStructure.some(d => d.datasetName === selectedDatasetName)) return;
+    const has = (name) => !!name && datasetStructure.some(d => d.datasetName === name);
+    if (has(DEFAULT_DATASET)) setSelectedDatasetName(DEFAULT_DATASET);
+    else if (dataSource === 'public' && has(publicConfig?.datasetName)) setSelectedDatasetName(publicConfig.datasetName);
+    else setSelectedDatasetName(datasetStructure[0].datasetName);
   }, [datasetStructure, selectedDatasetName, dataSource, publicConfig]);
 
   // Auto-select all games when dataset changes
@@ -562,87 +576,53 @@ function TeamDataGAA() {
     return formatted;
   };
 
-  // Calculate team statistics from the loaded data
-  const teamStats = useMemo(() => {
-    if (!combinedData || combinedData.length === 0) return [];
+  // Available years for filter
+  const availableYears = useMemo(() => {
+    const years = new Set();
+    combinedData.forEach(shot => {
+      if (shot.matchDate) {
+        years.add(new Date(shot.matchDate).getFullYear());
+      }
+    });
+    return Array.from(years).sort((a, b) => b - a);
+  }, [combinedData]);
 
+  // Back to all years if these games have none from the chosen year
+  const year = availableYears.some(y => String(y) === String(selectedYear)) ? selectedYear : 'All';
+
+  // Team totals for the chosen year. Same rules as Player Data and Team Trends (components/shotScoring.js)
+  const teamStats = useMemo(() => {
     const teams = {};
 
     combinedData.forEach((shot, shotIndex) => {
-      const teamName = shot.team || 'Unknown';
-      const act = (shot.action || '').toString().toLowerCase().trim();
-
+      if (!matchesYear(shot, year)) return;
+      const teamName = teamOf(shot);
       if (!teams[teamName]) {
         teams[teamName] = {
-          team: teamName,
-          expectedPoints: 0,
-          points: 0,
-          expectedGoals: 0,
-          goals: 0,
-          miss: 0,
-          attempts: 0,
-          successfulShots: 0,
-          accuracy: 0,
-          gamesSet: new Set(),
+          team: teamName, expectedPoints: 0, points: 0, expectedGoals: 0, goals: 0,
+          miss: 0, attempts: 0, successfulShots: 0, gamesSet: new Set(),
         };
       }
+      const t = teams[teamName];
+      const ev = evaluateShot(shot, calibrationModel);
+      const ownModel = !ev.isGoalAttempt && modelPredictions?.[shotIndex] !== undefined;
 
-      teams[teamName].attempts += 1;
-
-      if (shot.gameName) {
-        const key = `${getMatchTeams(shot.gameName)}__${shot.matchDate || ''}`;
-        teams[teamName].gamesSet.add(key);
-      }
-
-
-
-      // Distance from the SAME engineered features the model uses
-      const feats = _engineerFeatures(shot);
-      const distanceMeters = feats.Shot_Distance;
-
-      // Classification — mirrors GAAAnalysisDashboard exactly
-      const scoringActions = ['point', 'free', 'offensive mark', '45', 'fortyfive', 'goal', 'penalty goal'];
-      const isScoring = scoringActions.some(a => act.includes(a));
-      const isMiss = /miss|wide|short|blocked|post/.test(act);
-      const isGoalAttempt = act.includes('goal');
-      const isPointAttempt = !isGoalAttempt;
-
-      // Expected values (always added, regardless of outcome)
-      if (isPointAttempt) {
-        const twoPtValue = calculateTwoPointerValue(act, distanceMeters);
-        if (modelPredictions && modelPredictions[shotIndex] !== undefined) {
-          teams[teamName].expectedPoints += modelPredictions[shotIndex] * twoPtValue;
-        } else {
-          const baseXP = calculateXP(shot, null, calibrationModel);
-          teams[teamName].expectedPoints += baseXP * twoPtValue;
-        }
-      } else {
-        teams[teamName].expectedGoals += calculateXG(shot, null, calibrationModel);
-      }
-
-      // Actual outcomes — mirrors dashboard
-      if (act.includes('goal') && !isMiss) {
-        teams[teamName].goals += 1;
-        teams[teamName].successfulShots += 1;
-      } else if (isScoring && !isMiss && !act.includes('goal')) {
-        teams[teamName].points += calculateTwoPointerValue(act, distanceMeters);
-        teams[teamName].successfulShots += 1;
-      } else if (isMiss) {
-        teams[teamName].miss += 1;
-      }
+      t.attempts += 1;
+      t.gamesSet.add(matchKey(shot));
+      t.expectedPoints += ownModel ? modelPredictions[shotIndex] * (ev.twoPtZone ? 2 : 1) : ev.xP;
+      t.expectedGoals += ev.xG;
+      t.points += ev.points;
+      t.goals += ev.goals;
+      if (ev.scored) t.successfulShots += 1;
+      if (ev.miss) t.miss += 1;
     });
 
-    // Accuracy (successful shots / attempts)
-    Object.values(teams).forEach(team => {
-      team.accuracy = team.attempts > 0
-        ? (team.successfulShots / team.attempts) * 100
-        : 0;
-      team.games = team.gamesSet.size;   // <-- final count
-      delete team.gamesSet;
-    });
-
-    return Object.values(teams);
-  }, [combinedData, modelPredictions, calibrationModel]);
+    return Object.values(teams).map(({ gamesSet, ...t }) => ({
+      ...t,
+      games: gamesSet.size,
+      accuracy: (t.successfulShots / t.attempts) * 100,
+    }));
+  }, [combinedData, year, modelPredictions, calibrationModel]);
 
   // Filter teams by search
   const filteredTeams = useMemo(() => {
@@ -711,17 +691,6 @@ function TeamDataGAA() {
     return arr;
   }, [filteredTeams, sortKey, sortDir, perGame]);
 
-  // Available years for filter
-  const availableYears = useMemo(() => {
-    const years = new Set();
-    combinedData.forEach(shot => {
-      if (shot.matchDate) {
-        years.add(new Date(shot.matchDate).getFullYear());
-      }
-    });
-    return Array.from(years).sort((a, b) => b - a);
-  }, [combinedData]);
-
   // Stats summary
   const stats = useMemo(() => {
     const totalTeams = filteredTeams.length;
@@ -756,24 +725,24 @@ function TeamDataGAA() {
         </div>
       </header>
 
+      {isExample && <ExampleNote />}
+
       {/* Data Source & Dataset Selection */}
       <section className="pdg-controls">
-        <div className="pdg-toggle-group">
-          <button 
-            className={`pdg-toggle ${dataSource === 'public' ? 'active' : ''}`} 
-            onClick={() => setDataSource('public')}
-          >
-            Public Data
-          </button>
-          {currentUser && (
-            <button 
-              className={`pdg-toggle ${dataSource === 'own' ? 'active' : ''}`} 
-              onClick={() => setDataSource('own')}
-            >
-              My Data
-            </button>
-          )}
-        </div>
+        {sourceOptions.length > 1 && (
+          <div className="pdg-toggle-group">
+            {sourceOptions.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`pdg-toggle ${dataSource === key ? 'active' : ''}`}
+                onClick={() => setPickedSource(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="pdg-select-group">
           <label>Dataset</label>
           <select 
@@ -860,9 +829,9 @@ function TeamDataGAA() {
       {selectedGameIds.length > 0 && availableYears.length > 0 && (
         <div className="year-filter">
           <label htmlFor="year-select">Filter by Year:</label>
-          <select 
-            id="year-select" 
-            value={selectedYear} 
+          <select
+            id="year-select"
+            value={year}
             onChange={(e) => setSelectedYear(e.target.value)}
           >
             <option value="All">All Years</option>
@@ -993,6 +962,7 @@ function TeamDataGAA() {
                             userId: activeUserId,
                             gameIds: selectedGameIds,
                             datasetName: selectedDatasetName,
+                            year,
                           }}
                         >
                           {team.team}

@@ -283,6 +283,7 @@ export const SavedGamesProvider = ({ children }) => {
         cache.clear();
         gameDataCache.clear();
         setDatasets({});
+        setLoading(false); // nobody signed in, so there is nothing to wait for
       } else {
         fetchSavedGames();
       }

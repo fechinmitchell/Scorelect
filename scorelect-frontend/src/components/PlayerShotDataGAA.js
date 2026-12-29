@@ -1,7 +1,5 @@
 import React, { useEffect, useState, useRef, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { doc, getDoc } from "firebase/firestore";
-import { firestore } from "../firebase";
 import Swal from "sweetalert2";
 import { Stage } from "react-konva";
 import Modal from "react-modal";
@@ -19,10 +17,12 @@ import {
 } from 'react-icons/fa';
 
 import {
-  renderOneSidePitchShots,
-  translateShotToOneSide,
-  getShotCategory
+  renderOneSidePitchShots
 } from "./GAAPitchComponents";
+import { evaluateShot } from "./shotScoring";
+import { useCalibrationModel } from "./Model2026";
+import useShots from "./useShots";
+import { ExampleNote } from "./ClubCode";
 
 // Import our new CSS
 import './PlayerShotDataGAA.css';
@@ -225,9 +225,7 @@ export default function PlayerShotDataGAA() {
     JSON.parse(localStorage.getItem("playerShotMarkerColors") || "null") ||
       defaultColors
   );
-  const [playerShots, setPlayerShots] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { calibrationModel } = useCalibrationModel();
   const [stats, setStats] = useState({
     team: "N/A",
     totalShots: 0,
@@ -255,47 +253,35 @@ export default function PlayerShotDataGAA() {
   const goalX = pitchW;
   const goalY = pitchH / 2;
 
-  /* ───── Fetch player shots */
-  useEffect(() => {
-    (async () => {
-      try {
-        const snap = await getDoc(
-          doc(
-            firestore,
-            "savedGames/w9ZkqaYVM3dKSqqjWHLDVyh5sVg2/games",
-            "All Shots GAA"
-          )
-        );
-        if (!snap.exists()) throw new Error("Dataset missing");
-        const list = snap.data().gameData || [];
-        const mine = list.filter(
-          (s) => (s.playerName || "").toLowerCase() === playerName.toLowerCase()
-        );
-        if (!mine.length) {
-          Swal.fire({
-            title: "No Data",
-            text: `No shots for ${playerName}`,
-            icon: "info",
-            background: "var(--dark-card)",
-            confirmButtonColor: "var(--primary)",
-          }).then(() =>
-            navigate(-1)
-          );
-          return;
-        }
-        const fixed = mine.map((s) => ({
-          ...translateShotToOneSide(s, half, goalX, goalY),
+  /* ───── This player's shots, from games you're allowed to see */
+  const { shots: allShots, loading, error, isExample } = useShots();
+  const playerShots = useMemo(
+    () => allShots
+      .filter((s) => (s.playerName || "").trim().toLowerCase() === playerName.trim().toLowerCase())
+      .map((s) => {
+        const ev = evaluateShot(s, calibrationModel); // same rules as Player Data
+        return {
+          ...s, // the pitch turns shots to one side itself
+          distMeters: ev.dist,
+          xPoints: ev.xP,
+          xGoals: ev.xG,
           renderType: renderType(s.action),
           canonical: canonicalAction(s.action)
-        }));
-        setPlayerShots(fixed);
-      } catch (e) {
-        setError(e.message);
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [playerName, navigate, half, goalX, goalY]);
+        };
+      }),
+    [allShots, playerName, calibrationModel]
+  );
+
+  useEffect(() => {
+    if (loading || error || playerShots.length) return;
+    Swal.fire({
+      title: "No Data",
+      text: `No shots for ${playerName}`,
+      icon: "info",
+      background: "var(--dark-card)",
+      confirmButtonColor: "var(--primary)",
+    }).then(() => navigate("/player-data-gaa"));
+  }, [loading, error, playerShots, playerName, navigate]);
 
   /* ───── build dropdown options */
   const availableActions = useMemo(() => {
@@ -439,6 +425,8 @@ export default function PlayerShotDataGAA() {
       <div className="player-shot-header">
         <h2>{playerName}'s Shot Data</h2>
       </div>
+
+      {isExample && <ExampleNote />}
 
       {/* ───────── FILTER + CONTROLS */}
       <div className="player-shot-filters">

@@ -21,7 +21,6 @@ import { SavedGamesContext } from './components/SavedGamesContext';
 import { Rnd } from 'react-rnd';
 import { utils, writeFile } from 'xlsx';
 import { saveAs } from 'file-saver';
-import InitialSetupModal from './components/InitialSetupModal';
 import NewGameSetupModal from './components/NewGameSetupModal';
 import Draggable from 'react-draggable';
 
@@ -98,10 +97,11 @@ const PitchGraphic = () => {
   
   const [team1Color, setTeam1Color] = useState({ main: '#581830', secondary: '#FFFFFF' }); // Galway 
   const [team2Color, setTeam2Color] = useState({ main: '#008000', secondary: '#FF0000' }); // Mayo 
-  const [isSetupTeamModalOpen, setIsSetupTeamModalOpen] = useState(false); // State for Setup Team modal
   const [team1, setTeam1] = useState('');
   const [team2, setTeam2] = useState('');
   const { loadedCoords } = useContext(GameContext); // Access loadedCoords from context
+  // Team setup: a new match starts here, a saved game goes straight to the pitch
+  const [isSetupTeamModalOpen, setIsSetupTeamModalOpen] = useState(() => !loadedCoords?.length);
   const { clearGameCache, fetchSavedGames } = useContext(SavedGamesContext) || {};
 
 
@@ -335,7 +335,6 @@ const PitchGraphic = () => {
     const [matchDate, setMatchDate] = useState('');
     const [duplicateDatasetError, setDuplicateDatasetError] = useState(false); // For duplicate dataset handling
 
-    const [isInitialSetupModalOpen, setIsInitialSetupModalOpen] = useState(true); // Open on mount
     const [isNewGameSetupModalOpen, setIsNewGameSetupModalOpen] = useState(false);
 
     //Download Modal
@@ -606,18 +605,6 @@ const PitchGraphic = () => {
 
      
 
-    // 5) Open "new game" flow
-    const handleStartNewGame = () => {
-      setIsInitialSetupModalOpen(false);
-      setIsSetupTeamModalOpen(true);
-    };
-
-    // 6) Skip initial setup entirely
-    const handleSkipSetup = () => {
-      setIsInitialSetupModalOpen(false);
-      // …and proceed with whatever defaults you've got in place
-    };
-    
     const handleNewGameSetupSubmit = (gameSetupData) => {
       // Validate or process gameSetupData if necessary
       // You can set the team names, colors, match date, and players here
@@ -2131,7 +2118,6 @@ const handleUploadRawData = (event) => {
             openDialog ||
             openLineDialog ||
             isContextMenuOpen ||
-            isInitialSetupModalOpen ||
             isNewGameSetupModalOpen ||
             toolsOpen
               ? 'none'
@@ -3566,13 +3552,6 @@ const handleUploadRawData = (event) => {
   return (
   <div className={`scroll-container ${isMobileViewport ? 'pg-mobile-root' : ''}`}>
     <div className="pitch-graphic-container">
-
-      {/* Initial Setup Modal */}
-      <InitialSetupModal
-        isOpen={isInitialSetupModalOpen}
-        onStartNewGame={handleStartNewGame}
-        onSkipSetup={handleSkipSetup}
-      />
 
       {/* New Game Setup Modal */}
       <NewGameSetupModal

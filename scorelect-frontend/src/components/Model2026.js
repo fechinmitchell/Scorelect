@@ -126,7 +126,8 @@ export function calculateXG(shot) {
   return predict(MODEL.goals, engineerFeatures(shot || {}));
 }
 
-// Handy for debugging.
+// Team Data and Team Details read Shot_Distance (metres) from here, so keep that name.
 export function _engineerFeatures(shot) {
-  return engineerFeatures(shot || {});
+  const features = engineerFeatures(shot || {});
+  return { ...features, Shot_Distance: features.distance };
 }

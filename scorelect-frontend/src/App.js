@@ -75,8 +75,8 @@ import Opposition from './Opposition';
 /* AI-powered dashboard (layout + nested routes) */
 import AIGAADashboard from './AIDashboard/AIGAADashboard';
 
-// Pages shown without the side menu
-const NO_MENU = /^\/(signin|signup|join)(\/|$)/;
+// The only pages you can open without signing in (also shown without the side menu)
+const SIGNED_OUT_PAGES = /^\/(signin|signup|join)(\/|$)/;
 
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5001';
 
@@ -87,7 +87,7 @@ const App = () => {
   const [isAdmin, setIsAdmin] = useState(false); // Track admin status separately
   const [authLoading, setAuthLoading] = useState(true); // Track if auth is still loading
   const navigate = useNavigate();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const { loadedCoords, setLoadedCoords } = useContext(GameContext);
 
   const [selectedSport, setSelectedSport] = useState(() =>
@@ -150,13 +150,13 @@ const App = () => {
   const handleLogout = async () => {
     const auth = getAuth();
     if (auth.currentUser) {
+      navigate('/signin'); // leave the page first, so the next person to sign in isn't sent back to it
       await signOut(auth);
       setUser(null);
       setUserRole('free');
       setIsAdmin(false);
       toast.success('Successfully logged out');
       setLoadedCoords([]);
-      navigate('/signin');
     } else {
       toast.error('You are not logged in. Please sign in.');
       navigate('/signin');
@@ -186,6 +186,10 @@ const App = () => {
         return <Navigate replace to="/select-sport" />;
     }
   };
+
+  // Every page except sign in, sign up and club invites needs an account
+  const isOpenPage = SIGNED_OUT_PAGES.test(pathname);
+  const signedIn = !!(user || getAuth().currentUser);
 
   // Protected route component for admin-only access
   const ProtectedAdminRoute = ({ children }) => {
@@ -229,11 +233,17 @@ const App = () => {
               userType="paid" // Always show as 'paid' for UI purposes
               user={user}
               selectedSport={selectedSport}
-              hidden={NO_MENU.test(pathname)}
+              hidden={isOpenPage || !signedIn}
             />
 
             <div className="content-area">
               <ErrorBoundary>
+                {!isOpenPage && !signedIn ? (
+                  // Wait to hear whether they're signed in, then send them to sign in (and back here after)
+                  authLoading
+                    ? <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '50vh' }}><p>Loading...</p></div>
+                    : <Navigate replace to="/signin" state={{ from: `${pathname}${search}` }} />
+                ) : (
                 <Routes>
                   {/* --------------- top-level routes --------------- */}
                   <Route path="/" element={<Navigate replace to="/dashboard" />} />
@@ -306,6 +316,7 @@ const App = () => {
                   {/* --------------- fallback --------------- */}
                   <Route path="*" element={<Navigate replace to="/select-sport" />} />
                 </Routes>
+                )}
               </ErrorBoundary>
 
               <Analytics />

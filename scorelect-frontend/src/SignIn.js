@@ -2,10 +2,10 @@
 import React, { useEffect, useState } from 'react';
 import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
-import { PENDING_INVITE_KEY, useClub } from './components/ClubContext';
+import { PENDING_INVITE_KEY } from './components/ClubContext';
 import { getInvite } from './components/clubs';
 
 const SignIn = () => {
@@ -17,7 +17,7 @@ const SignIn = () => {
   const [notice, setNotice] = useState('');
   const [invite, setInvite] = useState(null);
   const navigate = useNavigate();
-  const { startGuest } = useClub();
+  const from = useLocation().state?.from; // the page they were sent here from
   const auth = getAuth();
 
   // Came from a club invite link? You're added to the club once you're signed in.
@@ -44,7 +44,7 @@ const SignIn = () => {
       } catch (docErr) {
         console.warn('Could not update the user record', docErr); // not a reason to stop sign-in
       }
-      navigate('/');
+      navigate(invite ? '/' : from || '/', { replace: true });
     } catch (err) {
       console.error('Error signing in:', err);
       setError(authErrorText(err));
@@ -114,13 +114,10 @@ const SignIn = () => {
           <button type="button" className="au-link" onClick={() => navigate('/signup')}>Create an account</button>
         </div>
         {!invite && (
-          <>
-            <div className="au-note">
-              <strong>Got a club code?</strong>
-              <span>Create a free account first. You'll enter the code right after.</span>
-            </div>
-            <button type="button" className="au-link au-center" onClick={() => { startGuest(); navigate('/dashboard'); }}>Look around without an account</button>
-          </>
+          <div className="au-note">
+            <strong>Got a club code?</strong>
+            <span>Create a free account first. You'll enter the code right after.</span>
+          </div>
         )}
       </form>
     </AuthShell>

@@ -10,6 +10,7 @@
 import { doc, getDoc, getDocs, collection } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { calculateXP, calculateXG } from './Model2026';
+import EXAMPLE from './example_games.json';
 
 export const DEFAULT_USER_ID = 'w9ZkqaYVM3dKSqqjWHLDVyh5sVg2';
 export const PUBLIC_CONFIG_PATH = 'config/publicDataset';
@@ -191,10 +192,15 @@ export async function resolveSource({ userId, gameIds }) {
 }
 
 // Loads every game at the same time and flattens the shots (same fields as Player Data)
+// The example season's games ("example/..." ids) ship with the app, so they aren't read from the database
+const exampleGame = (id) => EXAMPLE.games.find((g) => g.gameId === id);
+
 // Club games use "ownerUid/gameId" ids, because a club's games can come from more than one analyst
 export async function loadShots(userId, gameIds) {
   const snaps = await Promise.all(
     gameIds.map(id => {
+      const example = exampleGame(id);
+      if (example) return { exists: () => true, data: () => example };
       const [owner, docId] = String(id).includes('/') ? String(id).split('/') : [userId, id];
       return getDoc(doc(firestore, `savedGames/${owner}/games`, docId));
     })

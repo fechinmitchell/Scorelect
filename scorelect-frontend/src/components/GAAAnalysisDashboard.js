@@ -1,6 +1,8 @@
 // src/components/GAAAnalysisDashboard.js
 // GAA Analysis dashboard. Opens straight from "Analysis" in the menu:
 // - picks your saved dataset (remembers the last one) or an uploaded file
+// - two tabs, Overview and Trends, with the same filters
+// - Player Data and Team Data open it on Trends, for the player or team you clicked
 // - uses the shared scoring rules, so numbers match Player Data and Team Trends
 // - laptop and phone layouts
 // - one-page A4 report with preview and PDF download
@@ -16,7 +18,9 @@ import { useAuth } from '../AuthContext';
 import { useUser } from '../UserContext';
 import { useAnalysisData } from './ClubContext';
 import { useCalibrationModel } from './Model2026';
-import { formatFixture } from './shotScoring';
+import { formatFixture, matchesShotType, matchesYear } from './shotScoring';
+import useShots from './useShots';
+import AnalysisTrends from './AnalysisTrends';
 import {
   PITCH_H, HALF, scoreLine, madeOf, madeWithPct,
   gameLabel, gameTitle, normaliseGames, filterShots, statsFor, groupStats, loadDatasetGames,
@@ -29,7 +33,10 @@ import './ClubCode.css';
 const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
 const COLORS_KEY = 'gaaDashboard.markerColors';
 const UPLOAD_KEY = '__upload__';
-const EMPTY_FILTERS = { matchTeams: '', game: '', team: '', player: '', action: '' };
+const SENT_KEY = '__sent__'; // some of a dataset's games, sent from Player Data or Team Data
+const EMPTY_FILTERS = { matchTeams: '', game: '', team: '', player: '', action: '', shotType: '', year: '' };
+const SHOT_TYPES = { play: 'From play', placed: 'Placed balls' };
+const BACK_TO = { 'Player Data': '/player-data-gaa', 'Team Data': '/team-data-gaa' };
 const DEFAULT_COLORS = { point: '#3fd06a', goal: '#ffd700', miss: '#ff5a5a', blocked: '#ff9fd0' };
 const COLOR_LABELS = { point: 'Point', goal: 'Goal', miss: 'Miss', blocked: 'Blocked' };
 const TEAM_COLORS = ['#a78bfa', '#f59e0b', '#38bdf8', '#f472b6', '#34d399'];
@@ -70,6 +77,26 @@ function loadColors() {
   } catch {
     return { ...DEFAULT_COLORS };
   }
+}
+
+// Every filter; "use" leaves some out, to work out what's left to choose from
+const applyFilters = (shots, f, use) => filterShots(shots, f, use)
+  .filter((s) => matchesYear(s, f.year) && matchesShotType(s, f.shotType));
+
+// Filters sent by the page that opened this one
+function sentFilters(p) {
+  const set = (v) => (v && String(v).toLowerCase() !== 'all' ? String(v) : '');
+  return {
+    ...EMPTY_FILTERS,
+    team: set(p.teamName), player: set(p.playerName), year: set(p.year), shotType: set(p.shotType),
+    ...(p.filters || {}),
+  };
+}
+
+function gamesFromShots(shots) {
+  return [...groupStats(shots, (s) => s.gameId).entries()].map(([gameId, list]) => ({
+    gameId, gameName: list[0].gameName, matchDate: list[0].matchDate, gameData: list,
+  }));
 }
 
 /* ---------- upload parsing (JSON export or CSV) ---------- */
@@ -327,7 +354,13 @@ function sortPlayers(players, key, dir) {
   });
 }
 
-function PlayerTable({ players }) {
+// Opens that player's trends. Shots tagged without a player can't be opened.
+function PlayerLink({ player, onOpen }) {
+  if (player.name === 'Unknown') return <span>No player tagged</span>;
+  return <button type="button" className="at-link" onClick={() => onOpen(player)}>{player.name}</button>;
+}
+
+function PlayerTable({ players, onOpen, showAll, onToggle }) {
   const [sortKey, setSortKey] = useState('score');
   const [dir, setDir] = useState('desc');
   const rows = useMemo(() => sortPlayers(players, sortKey, dir), [players, sortKey, dir]);
@@ -339,7 +372,7 @@ function PlayerTable({ players }) {
   const cell = (p, k) => {
     const s = p.stats;
     switch (k) {
-      case 'player': return <strong>{p.name}</strong>;
+      case 'player': return <PlayerLink player={p} onOpen={onOpen} />;
       case 'team': return <span className="gd-team-name"><i style={{ background: p.color }} />{p.team}</span>;
       case 'score': return `${scoreLine(s)} (${s.score})`;
       case 'xGoals': return f2(s.xGoals);
@@ -353,8 +386,11 @@ function PlayerTable({ players }) {
     }
   };
   return (
-    <section className="gd-card gd-table-card" aria-label="All players">
-      <h3 className="gd-card-title">All players</h3>
+    <section className="gd-card gd-table-card" aria-label="Players">
+      <div className="at-card-head at-players-head">
+        <h3 className="gd-card-title">Players</h3>
+        <span>Click a player to see their trends</span>
+      </div>
       <div className="gd-table-scroll">
         <table className="gd-table">
           <thead>
@@ -369,7 +405,7 @@ function PlayerTable({ players }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((p) => (
+            {(showAll ? rows : rows.slice(0, 8)).map((p) => (
               <tr key={`${p.team}|${p.name}`}>
                 {TABLE_COLS.map((c) => <td key={c.key} className={c.text ? 'is-text' : ''}>{cell(p, c.key)}</td>)}
               </tr>
@@ -377,11 +413,16 @@ function PlayerTable({ players }) {
           </tbody>
         </table>
       </div>
+      {rows.length > 8 && (
+        <button type="button" className="gd-link-btn at-show-all" onClick={onToggle}>
+          {showAll ? 'Show fewer' : `Show all ${rows.length} players`}
+        </button>
+      )}
     </section>
   );
 }
 
-function PlayerCards({ players }) {
+function PlayerCards({ players, onOpen }) {
   const [sortKey, setSortKey] = useState('score');
   const [showAll, setShowAll] = useState(false);
   const rows = useMemo(() => sortPlayers(players, sortKey, 'desc'), [players, sortKey]);
@@ -402,7 +443,7 @@ function PlayerCards({ players }) {
         const s = p.stats;
         return (
           <div key={`${p.team}|${p.name}`} className="gd-player-card" style={{ borderLeftColor: p.color }}>
-            <span className="gd-player-name"><strong>{p.name}</strong> <span className="gd-muted">{p.team}</span></span>
+            <span className="gd-player-name"><PlayerLink player={p} onOpen={onOpen} /> <span className="gd-muted">{p.team}</span></span>
             <strong className="gd-player-score">{scoreLine(s)}</strong>
             <span className="gd-player-meta">
               {s.totalShots} shots · 2PT {madeOf(s.twoMade, s.twoAtt)} · x {f1(s.xScore)}
@@ -620,6 +661,18 @@ export default function GAAAnalysisDashboard() {
   const { calibrationModel } = useCalibrationModel();
 
   const passed = location.state || {};
+  const [view, setView] = useState(passed.view === 'trends' ? 'trends' : 'overview');
+  const [showAllPlayers, setShowAllPlayers] = useState(false);
+
+  // Opened from Player Data or Team Data with a list of games. If that's a whole dataset, use the
+  // dataset; otherwise load just those games (only ones you're allowed to see).
+  const sentIds = passed.gameIds?.length ? passed.gameIds : null;
+  const sentWhole = useMemo(() => {
+    const games = (sentIds && datasets[passed.datasetName]?.games) || [];
+    return games.length > 0 && games.length === sentIds.length && games.every((g) => sentIds.includes(g.gameId));
+  }, [sentIds, datasets, passed.datasetName]);
+  const sent = useShots({ userId: passed.userId, gameIds: sentIds, skip: !sentIds || !!savedCtx.loading || sentWhole });
+  const sentReady = !!sentIds && !savedCtx.loading && !sentWhole && !sent.loading && !sent.replaced;
 
   /* ----- data source ----- */
   const [uploaded, setUploaded] = useState(() =>
@@ -627,6 +680,7 @@ export default function GAAAnalysisDashboard() {
   );
   const [selected, setSelected] = useState(() => {
     if (passed.file?.games) return UPLOAD_KEY;
+    if (sentIds) return SENT_KEY;
     if (passed.dataset) return passed.dataset; // opened from Saved Games or Home
     try { return localStorage.getItem(LAST_DATASET_KEY) || ''; } catch { return ''; }
   });
@@ -639,7 +693,7 @@ export default function GAAAnalysisDashboard() {
   const fileInputRef = useRef(null);
 
   /* ----- view state ----- */
-  const [filters, setFilters] = useState(() => ({ ...EMPTY_FILTERS, ...(passed.filters || {}) }));
+  const [filters, setFilters] = useState(() => sentFilters(passed));
   const [colors, setColors] = useState(loadColors);
   const [selectedShot, setSelectedShot] = useState(null);
   const [expanded, setExpanded] = useState(!isPhone);
@@ -694,13 +748,25 @@ export default function GAAAnalysisDashboard() {
   // Choose a dataset: last used, else the first saved one
   useEffect(() => {
     if (selected === UPLOAD_KEY && uploaded) return;
+    if (selected === SENT_KEY) {
+      if (sentWhole) { setSelected(passed.datasetName); return; }
+      // Those games aren't yours to see any more: fall back to a dataset that is
+      if (!sent.replaced || sent.loading) return;
+      if (!datasetNames.length) { setSelected(''); return; }
+    }
     if (!datasetNames.length) return;
     if (!selected || !datasetNames.includes(selected)) setSelected(datasetNames[0]);
-  }, [datasetNames, selected, uploaded]);
+  }, [datasetNames, selected, uploaded, sentWhole, sent.replaced, sent.loading, passed.datasetName]);
+
+  useEffect(() => {
+    if (selected !== SENT_KEY || !sentReady) return;
+    setRawGames(gamesFromShots(sent.shots));
+    setLoadError(sent.error || '');
+  }, [selected, sentReady, sent.shots, sent.error]);
 
   // Load the chosen dataset (a few games at a time) and remember it
   useEffect(() => {
-    if (!selected || selected === UPLOAD_KEY) return undefined;
+    if (!selected || selected === UPLOAD_KEY || selected === SENT_KEY) return undefined;
     const ds = datasets[selected];
     if (!ds) return undefined;
     const cacheKey = `${sourceKey}|${selected}|${ds.games?.length || 0}`;
@@ -735,6 +801,7 @@ export default function GAAAnalysisDashboard() {
     setFilters(EMPTY_FILTERS);
     setSelectedShot(null);
     setLoadError('');
+    setShowAllPlayers(false);
     if (name === UPLOAD_KEY) setRawGames(uploaded?.games || []);
     setSelected(name);
   };
@@ -767,25 +834,26 @@ export default function GAAAnalysisDashboard() {
 
   const options = useMemo(() => {
     const uniq = (arr) => [...new Set(arr.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)));
-    const byFixture = filterShots(allShots, filters, ['matchTeams']);
+    const byFixture = applyFilters(allShots, filters, ['matchTeams']);
     const gameMap = new Map();
     byFixture.forEach((s) => {
       if (!gameMap.has(s.gameId)) gameMap.set(s.gameId, { id: s.gameId, name: s.gameName, date: s.matchDate });
     });
     const games = [...gameMap.values()].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
-    const forTeams = filterShots(allShots, filters, ['matchTeams', 'game']);
-    const forPlayers = filterShots(allShots, filters, ['matchTeams', 'game', 'team']);
-    const forActions = filterShots(allShots, filters, ['matchTeams', 'game', 'team', 'player']);
+    const forTeams = applyFilters(allShots, filters, ['matchTeams', 'game']);
+    const forPlayers = applyFilters(allShots, filters, ['matchTeams', 'game', 'team']);
+    const forActions = applyFilters(allShots, filters, ['matchTeams', 'game', 'team', 'player']);
     return {
       matchTeams: uniq(allShots.map((s) => s.matchTeams)),
       games,
       teams: uniq(forTeams.map((s) => s.team)),
       players: uniq(forPlayers.map((s) => s.playerName)),
       actions: uniq(forActions.map((s) => s.action)),
+      years: [...new Set(allShots.filter((s) => s.matchDate).map((s) => new Date(s.matchDate).getFullYear()))].filter(Boolean).sort((a, b) => b - a),
     };
   }, [allShots, filters]);
 
-  const shots = useMemo(() => filterShots(allShots, filters), [allShots, filters]);
+  const shots = useMemo(() => applyFilters(allShots, filters), [allShots, filters]);
   const totals = useMemo(() => statsFor(shots), [shots]);
 
   const teamColor = useMemo(() => {
@@ -803,13 +871,22 @@ export default function GAAAnalysisDashboard() {
   }, [shots, teamColor]);
 
   // Team comparison: the team with most shots by default, against all its opponents
+  // With a team chosen in the filters, it's still compared with the teams it played
+  const compareShots = useMemo(() => {
+    if (!filters.team || filters.player) return shots;
+    const played = new Set(shots.map((s) => s.gameId));
+    return applyFilters(allShots, filters, ['matchTeams', 'game', 'action']).filter((s) => played.has(s.gameId));
+  }, [allShots, filters, shots]);
   const teamsByShots = useMemo(
-    () => [...teams].sort((a, b) => b.stats.totalShots - a.stats.totalShots || a.name.localeCompare(b.name)),
-    [teams]
+    () => [...groupStats(compareShots, (s) => s.team).entries()]
+      .map(([name, list]) => ({ name, color: teamColor[name], stats: statsFor(list) }))
+      .sort((a, b) => b.stats.totalShots - a.stats.totalShots || a.name.localeCompare(b.name)),
+    [compareShots, teamColor]
   );
   const [focusTeam, setFocusTeam] = useState('');
   const [oppTeam, setOppTeam] = useState(ALL_OPP);
-  const focusName = teamsByShots.some((t) => t.name === focusTeam) ? focusTeam : (teamsByShots[0]?.name || '');
+  const wantedTeam = filters.team || focusTeam;
+  const focusName = teamsByShots.some((t) => t.name === wantedTeam) ? wantedTeam : (teamsByShots[0]?.name || '');
   const otherTeams = teamsByShots.filter((t) => t.name !== focusName);
   const oppName = otherTeams.length === 1
     ? otherTeams[0].name
@@ -820,9 +897,32 @@ export default function GAAAnalysisDashboard() {
     const others = teamsByShots.filter((t) => t.name !== focusName);
     if (!others.length) return [focus];
     if (oppName !== ALL_OPP) return [focus, others.find((t) => t.name === oppName)];
-    return [focus, { name: 'All opponents', color: OPP_COLOR, stats: statsFor(shots.filter((s) => s.team !== focusName)) }];
-  }, [teamsByShots, focusName, oppName, shots]);
-  const chooseFocus = (name) => { setFocusTeam(name); setOppTeam(ALL_OPP); };
+    return [focus, { name: 'All opponents', color: OPP_COLOR, stats: statsFor(compareShots.filter((s) => s.team !== focusName)) }];
+  }, [teamsByShots, focusName, oppName, compareShots]);
+  const chooseFocus = (name) => {
+    setFocusTeam(name);
+    setOppTeam(ALL_OPP);
+    if (filters.team) setFilter('team', name);
+  };
+
+  // A team or player that isn't in this data (e.g. from an old link) would leave the page empty
+  useEffect(() => {
+    if (!allShots.length) return;
+    const gone = (key, field) => filters[key] && !allShots.some((s) => s[field] === filters[key]);
+    if (gone('team', 'team')) setFilters((f) => ({ ...f, team: '', player: '' }));
+    else if (gone('player', 'playerName')) setFilters((f) => ({ ...f, player: '' }));
+  }, [allShots, filters]);
+
+  // Trends follows one team, so choose the one with the most shots if there's none in the filters
+  useEffect(() => {
+    if (view === 'trends' && !filters.team && focusName) setFilters((f) => ({ ...f, team: focusName }));
+  }, [view, filters.team, focusName]);
+
+  const openPlayer = (p) => {
+    setFilters((f) => ({ ...f, team: p.team, player: p.name }));
+    setView('trends');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const players = useMemo(() => {
     const g = groupStats(shots, (s) => `${s.team}|${s.playerName}`);
@@ -857,9 +957,12 @@ export default function GAAAnalysisDashboard() {
     filters.team && { key: 'team', label: filters.team },
     filters.player && { key: 'player', label: filters.player },
     filters.action && { key: 'action', label: filters.action },
+    filters.shotType && { key: 'shotType', label: SHOT_TYPES[filters.shotType] },
+    filters.year && { key: 'year', label: filters.year },
   ].filter(Boolean);
 
-  const datasetLabel = selected === UPLOAD_KEY ? (uploaded?.name || 'Uploaded file') : selected;
+  const sentName = `${passed.datasetName || 'Selected games'} (${sentIds?.length || 0} selected)`;
+  const datasetLabel = selected === UPLOAD_KEY ? (uploaded?.name || 'Uploaded file') : selected === SENT_KEY ? sentName : selected;
   const gameCount = useMemo(() => new Set(allShots.map((s) => s.gameId)).size, [allShots]);
   const datasetMeta = (name) => {
     const n = datasets[name]?.games?.length || 0;
@@ -911,9 +1014,10 @@ export default function GAAAnalysisDashboard() {
   };
 
   /* ----- states ----- */
-  const noData = !uploaded && datasetNames.length === 0;
+  const waitingForSent = selected === SENT_KEY && !sentReady;
+  const noData = !uploaded && datasetNames.length === 0 && selected !== SENT_KEY;
   const stillLooking = noData && (!waitedForList || savedCtx.loading);
-  const showLoading = loadingData || stillLooking;
+  const showLoading = loadingData || stillLooking || waitingForSent;
 
   /* ============================== pieces ============================== */
   const tiles = [
@@ -956,7 +1060,7 @@ export default function GAAAnalysisDashboard() {
       <label className="gd-field">
         <span>Team</span>
         <select value={filters.team} onChange={(e) => setFilter('team', e.target.value)}>
-          <option value="">All teams</option>
+          {view !== 'trends' && <option value="">All teams</option>}
           {options.teams.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>
       </label>
@@ -972,6 +1076,20 @@ export default function GAAAnalysisDashboard() {
         <select value={filters.action} onChange={(e) => setFilter('action', e.target.value)}>
           <option value="">All actions</option>
           {options.actions.map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Shot type</span>
+        <select value={filters.shotType} onChange={(e) => setFilter('shotType', e.target.value)}>
+          <option value="">All shots</option>
+          {Object.entries(SHOT_TYPES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </select>
+      </label>
+      <label className="gd-field">
+        <span>Year</span>
+        <select value={filters.year} onChange={(e) => setFilter('year', e.target.value)}>
+          <option value="">All years</option>
+          {options.years.map((y) => <option key={y} value={y}>{y}</option>)}
         </select>
       </label>
     </>
@@ -1016,7 +1134,7 @@ export default function GAAAnalysisDashboard() {
   const loadingState = (
     <section className="gd-card gd-empty" aria-busy="true">
       <div className="gd-spinner" />
-      <p>{loadingData ? `Loading ${datasetLabel}…` : 'Finding your saved data…'}</p>
+      <p>{loadingData || waitingForSent ? `Loading ${datasetLabel}…` : 'Finding your saved data…'}</p>
     </section>
   );
 
@@ -1033,6 +1151,34 @@ export default function GAAAnalysisDashboard() {
     </section>
   );
 
+  const backLink = BACK_TO[passed.from] && (
+    <button
+      type="button"
+      className="at-back"
+      onClick={() => (location.key && location.key !== 'default' ? navigate(-1) : navigate(BACK_TO[passed.from]))}
+    >
+      ‹ {passed.from}
+    </button>
+  );
+
+  const tabs = (
+    <div className="at-tabs" role="tablist" aria-label="Analysis views">
+      {[['overview', 'Overview'], ['trends', 'Trends']].map(([id, label]) => (
+        <button key={id} type="button" role="tab" aria-selected={view === id} className="at-tab" onClick={() => setView(id)}>{label}</button>
+      ))}
+    </div>
+  );
+
+  const trends = (
+    <AnalysisTrends
+      shots={shots}
+      team={filters.team || focusName}
+      player={filters.player}
+      isPhone={isPhone}
+      onAllPlayers={() => setFilter('player', '')}
+    />
+  );
+
   const exampleNote = isExample && selected !== UPLOAD_KEY && (
     <div className="jc-banner" role="note">
       <span><strong>This is an example, using Kerry's 2025 championship.</strong> Once you join a club you'll see its games here instead.</span>
@@ -1042,6 +1188,7 @@ export default function GAAAnalysisDashboard() {
   /* ============================== layouts ============================== */
   const laptop = (
     <>
+      {backLink}
       <header className="gd-header">
         <h1 className="gd-title">GAA Analysis</h1>
         <div className="gd-data-picker">
@@ -1051,10 +1198,11 @@ export default function GAAAnalysisDashboard() {
             aria-label="Dataset"
             value={selected}
             onChange={(e) => chooseDataset(e.target.value)}
-            disabled={!datasetNames.length && !uploaded}
+            disabled={!datasetNames.length && !uploaded && selected !== SENT_KEY}
           >
             {!datasetNames.length && !uploaded && <option value="">No saved data</option>}
             {datasetNames.map((n) => <option key={n} value={n}>{n} · {datasetMeta(n)}</option>)}
+            {selected === SENT_KEY && <option value={SENT_KEY}>{sentName}</option>}
             {uploaded && <option value={UPLOAD_KEY}>Uploaded: {uploaded.name}</option>}
           </select>
           <button type="button" className="gd-upload-btn" onClick={openUpload}>{iconUpload}Upload file</button>
@@ -1064,6 +1212,7 @@ export default function GAAAnalysisDashboard() {
         <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
       </header>
       {exampleNote}
+      {tabs}
 
       {noData && !stillLooking ? emptyState : showLoading ? loadingState : loadError ? errorState : (
         <>
@@ -1078,7 +1227,7 @@ export default function GAAAnalysisDashboard() {
           {noShots ? (
             <section className="gd-card gd-empty"><p>No shots match these filters.</p>
               <button type="button" className="gd-btn" onClick={resetFilters}>Reset filters</button></section>
-          ) : (
+          ) : view === 'trends' ? trends : (
             <>
               <div className="gd-main">
                 <section className="gd-card gd-pitch-card" aria-label="Shot map">
@@ -1087,20 +1236,9 @@ export default function GAAAnalysisDashboard() {
                 </section>
                 <div className="gd-side">
                   <HeadToHead pair={pair} teamsByShots={teamsByShots} focusName={focusName} oppName={oppName} onFocus={chooseFocus} onOpp={setOppTeam} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
-                  <section className="gd-card gd-scorers" aria-label="Top scorers">
-                    <h3 className="gd-card-title">Top scorers</h3>
-                    {scorers.slice(0, 5).map((p) => (
-                      <div key={`${p.team}|${p.name}`} className="gd-scorer-row">
-                        <span><strong>{p.name}</strong> <span className="gd-muted">{p.team}</span></span>
-                        <span>{scoreLine(p.stats)} ({p.stats.score})</span>
-                        <span className="gd-muted">x {f1(p.stats.xScore)}</span>
-                        <span><DiffPill value={p.stats.diff} /></span>
-                      </div>
-                    ))}
-                  </section>
                 </div>
               </div>
-              <PlayerTable players={players} />
+              <PlayerTable players={players} onOpen={openPlayer} showAll={showAllPlayers} onToggle={() => setShowAllPlayers((v) => !v)} />
             </>
           )}
         </>
@@ -1116,6 +1254,7 @@ export default function GAAAnalysisDashboard() {
         <button type="button" className="gd-icon-btn" onClick={openReport} disabled={!shots.length} aria-label="Report and PDF">{iconDownload}</button>
         <button type="button" className="gd-icon-btn" onClick={() => setSettingsOpen(true)} aria-label="Marker colours">{iconCog}</button>
       </header>
+      {backLink}
       {exampleNote}
 
       <button type="button" className="gd-data-button" onClick={() => setDataSheetOpen(true)}>
@@ -1126,6 +1265,7 @@ export default function GAAAnalysisDashboard() {
         </span>
         <span className="gd-data-change">Change</span>
       </button>
+      {tabs}
 
       {noData && !stillLooking ? emptyState : showLoading ? loadingState : loadError ? errorState : (
         <>
@@ -1147,7 +1287,7 @@ export default function GAAAnalysisDashboard() {
           {noShots ? (
             <section className="gd-card gd-empty"><p>No shots match these filters.</p>
               <button type="button" className="gd-btn" onClick={resetFilters}>Reset filters</button></section>
-          ) : (
+          ) : view === 'trends' ? trends : (
             <>
               <section className="gd-card gd-pitch-card" aria-label="Shot map">
                 <div className="gd-card-head"><h3 className="gd-card-title">Shot map</h3><span className="gd-muted">tap a shot for details</span></div>
@@ -1155,7 +1295,7 @@ export default function GAAAnalysisDashboard() {
                 <Legend colors={colors} />
               </section>
               <HeadToHead pair={pair} teamsByShots={teamsByShots} focusName={focusName} oppName={oppName} onFocus={chooseFocus} onOpp={setOppTeam} expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
-              <PlayerCards players={players} />
+              <PlayerCards players={players} onOpen={openPlayer} />
             </>
           )}
         </>

@@ -449,7 +449,7 @@ function MainLeaderboard({
                     : i + 1}
                 </td>
                 <td className="pdg-player-cell">
-                  <Link to="/team-trends" state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters }}>
+                  <Link to="/analysis/gaa-dashboard" state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters, view: 'trends', from: 'Player Data' }}>
                     {p.player}
                   </Link>
                   <span>{p.team} · {p.games} {p.games === 1 ? 'game' : 'games'}</span>
@@ -595,8 +595,8 @@ function PhonePlayerDetail({ p, rank, perGame, setPerGame, onClose, userId, game
 
       <div className="pdg-m-detail-foot">
         <Link
-          to="/team-trends"
-          state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters }}
+          to="/analysis/gaa-dashboard"
+          state={{ teamName: p.team, playerName: p.player, userId, gameIds, ...trendFilters, view: 'trends', from: 'Player Data' }}
           className="pdg-m-primary"
         >
           View trends <Icon d="M5 12h14M13 6l6 6-6 6" size={18} />
@@ -1423,7 +1423,7 @@ export default function PlayerDataGAA() {
             onClose={() => setOpenPlayerKey(null)}
             userId={activeUserId}
             gameIds={selectedGameIds}
-            trendFilters={{ year: selectedYear, shotType }}
+            trendFilters={{ year: selectedYear, shotType, datasetName: selectedDatasetName }}
           />
         )}
 
@@ -1512,7 +1512,7 @@ export default function PlayerDataGAA() {
             totalPlayers={formattedLeaderboard.length}
             userId={activeUserId}
             gameIds={selectedGameIds}
-            trendFilters={{ year: selectedYear, shotType }}
+            trendFilters={{ year: selectedYear, shotType, datasetName: selectedDatasetName }}
             perGame={perGame}
             setPerGame={setPerGame}
             columnsMode={columnsMode}

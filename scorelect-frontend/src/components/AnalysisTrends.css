@@ -1,0 +1,68 @@
+/* Overview / Trends tabs and the Trends tab on GAA Analysis (src/components/AnalysisTrends.js) */
+.at-tabs { display: flex; gap: 6px; margin: 0; border-bottom: 1px solid #2b293b; }
+.at-tab { padding: 12px 20px; margin-bottom: -1px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #b8b5c8; font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; }
+.at-tab:hover { color: #fff; }
+.at-tab[aria-selected="true"] { border-bottom-color: #a78bfa; color: #fff; font-weight: 700; }
+.at-tab:focus-visible, .at-link:focus-visible, .at-seg button:focus-visible, .at-back:focus-visible { outline: 3px solid #b9a3ff; outline-offset: 2px; }
+.gd-page.is-phone .at-tab { flex: 1; padding: 13px 0; }
+.gd-page .jc-banner { margin: 0; }
+/* Seven filters on one line on a laptop */
+.gd-page:not(.is-phone) .gd-filter-bar .gd-field { flex: 1 1 112px; min-width: 0; max-width: 180px; }
+.gd-page:not(.is-phone) .gd-filter-bar .gd-field select { width: 100%; }
+.gd-page:not(.is-phone) .gd-filter-bar .gd-spacer { flex: 0 1 0; margin-left: auto; }
+.at-players-head { padding: 0 18px; }
+.at-players-head .gd-card-title { padding: 0 !important; }
+.at-show-all { margin: 4px 12px; }
+
+.at-back { align-self: flex-start; min-height: 32px; margin: 0; padding: 0; border: 0; background: none; color: #b9a3ff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.at-link { padding: 0; border: 0; background: none; color: #c4b2ff; font: inherit; font-weight: 600; text-align: left; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; overflow-wrap: anywhere; }
+.at-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 4px 0 0; }
+.at-head h2 { margin: 0; font-size: 22px; color: #f4f2f8; overflow-wrap: anywhere; }
+.at-head > span { color: #aeabbe; font-size: 15px; }
+.at-head .at-link { margin-left: auto; min-height: 32px; font-size: 15px; }
+
+.at-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1080px) { .at-body { grid-template-columns: minmax(0, 1fr); } }
+.gd-page.is-phone .at-body { grid-template-columns: minmax(0, 1fr); }
+.at-card { min-width: 0; padding: 18px 20px; border: 1px solid var(--gd-border, #2b293b); border-radius: 16px; background: var(--gd-card, #1a1926); }
+.gd-page.is-phone .at-card { padding: 16px 14px; }
+.at-card h3 { margin: 0; color: #f4f2f8; font-size: 17px; }
+.at-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.at-card-head > span { color: #aeabbe; font-size: 14px; }
+.at-seg { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #12111b; }
+.at-seg button { min-height: 38px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent; color: #d9d6e4; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.at-seg button[aria-pressed="true"] { background: #6b3ad6; color: #fff; }
+.gd-page.is-phone .at-seg { width: 100%; }
+.gd-page.is-phone .at-seg button { flex: 1; min-height: 44px; padding: 0; }
+.at-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 10px; color: #c9c6d6; font-size: 14px; }
+.at-legend span { display: flex; align-items: center; gap: 8px; }
+.at-legend i { width: 22px; border-top: 3px solid; }
+.at-legend i.is-dashed { border-top-style: dashed; }
+.at-tooltip { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid #45425a; border-radius: 10px; background: #12111b; color: #f4f2f8; font-size: 14px; }
+
+.at-scroll { overflow-x: auto; }
+.at-table { width: 100%; border-collapse: collapse; color: #f4f2f8; font-size: 15px; font-variant-numeric: tabular-nums; }
+.at-table th, .at-table td { padding: 10px 8px; border-top: 1px solid #2b293b; text-align: right; white-space: nowrap; }
+.at-table thead th { border-top: 0; color: #aeabbe; font-size: 14px; font-weight: 500; }
+.at-table th:first-child { width: 40%; padding-left: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+.at-table td:last-child, .at-table th:last-child { padding-right: 0; }
+.at-table small { display: block; margin-top: 2px; color: #aeabbe; font-size: 13px; font-weight: 400; }
+.at-table .is-strong { font-weight: 700; }
+.at-table .is-muted { color: #aeabbe; }
+.at-up { color: #7ee2a0; }
+.at-down { color: #ff9d9d; }
+.at-flat { color: #c9c6d6; }
+
+.at-matches { display: flex; flex-direction: column; gap: 10px; }
+.at-matches h3 { margin: 4px 0 0; color: #f4f2f8; font-size: 17px; }
+.at-match { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border: 1px solid var(--gd-border, #2b293b); border-radius: 14px; background: var(--gd-card, #1a1926); color: #f4f2f8; }
+.at-match > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.at-match > div + div { flex: none; align-items: flex-end; }
+.at-match span { color: #aeabbe; font-size: 14px; }
+.at-match b { font-size: 20px; }
+.at-match .at-up { color: #7ee2a0; }
+.at-match .at-down { color: #ff9d9d; }
+@media (max-width: 1240px) {
+  .gd-page:not(.is-phone) .gd-filter-bar { gap: 10px 8px; }
+  .gd-page:not(.is-phone) .gd-filter-bar .gd-field select { padding: 0 4px; font-size: 13px; }
+}

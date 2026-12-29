@@ -96,7 +96,7 @@ const SignUp = () => {
   };
 
   return (
-    <AuthShell phonePitch={false}>
+    <AuthShell>
       <form onSubmit={handleSubmit} className="au-form">
         <div className="au-head">
           <h2>{invite ? `Join ${invite.clubName}` : 'Create your account'}</h2>

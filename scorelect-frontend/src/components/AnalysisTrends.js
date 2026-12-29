@@ -22,13 +22,17 @@ const signed = (n) => `${n > 0 ? '+' : ''}${n.toFixed(1)}`;
 const toneClass = (n) => (n > 0.05 ? 'at-up' : n < -0.05 ? 'at-down' : 'at-flat');
 const day = (d, opts) => new Date(d).toLocaleDateString('en-IE', opts);
 
-function MatchTick({ x, y, payload, rows, compact }) {
+// Phone: only the first and last date, so they never run into each other
+function MatchTick({ x, y, payload, rows, compact, endsOnly }) {
   const row = rows[payload.value];
   if (!row) return null;
+  const last = payload.value === rows.length - 1;
   const label = row.matchDate
     ? day(row.matchDate, compact ? { day: 'numeric', month: 'numeric' } : { day: 'numeric', month: 'short' })
     : `G${payload.value + 1}`;
-  return <text x={x} y={y + 14} textAnchor="middle" fill="#aeabbe" fontSize={12}>{label}</text>;
+  let anchor = 'middle';
+  if (endsOnly && rows.length > 1) anchor = last ? 'end' : 'start';
+  return <text x={x} y={y + 14} textAnchor={anchor} fill="#aeabbe" fontSize={12}>{label}</text>;
 }
 
 function ChartTooltip({ active, payload, lines }) {
@@ -86,12 +90,12 @@ export default function AnalysisTrends({ shots, team, player, isPhone, onAllPlay
               <CartesianGrid stroke="rgba(255,255,255,0.08)" vertical={false} />
               <XAxis
                 dataKey="index"
-                interval={isPhone ? 'preserveStartEnd' : 0}
-                minTickGap={6}
+                interval={0}
+                ticks={isPhone ? [...new Set([0, rows.length - 1])] : undefined}
                 tickLine={false}
                 axisLine={{ stroke: 'rgba(255,255,255,0.15)' }}
                 height={26}
-                tick={<MatchTick rows={rows} compact={isPhone || rows.length > 14} />}
+                tick={<MatchTick rows={rows} compact={!isPhone && rows.length > 14} endsOnly={isPhone} />}
               />
               <YAxis stroke="#aeabbe" tickLine={false} axisLine={false} allowDecimals={false} width={44} fontSize={12} />
               <Tooltip content={<ChartTooltip lines={lines} />} cursor={{ stroke: 'rgba(167,139,250,0.35)' }} />
@@ -115,6 +119,7 @@ export default function AnalysisTrends({ shots, team, player, isPhone, onAllPlay
             {lines.map(([key, label, colour], i) => (
               <span key={key}><i className={i ? 'is-dashed' : ''} style={{ borderColor: colour }} />{label}</span>
             ))}
+            {isPhone && <span>Tap the chart to see each match</span>}
           </div>
         </section>
 

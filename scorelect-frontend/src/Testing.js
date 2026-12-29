@@ -6,6 +6,7 @@
 // - /testing?view=test           add a test (&test=<id> edits one)
 // - /testing?view=players        add and remove players
 // Saving and all the sums are in TestingData.js.
+// People who aren't in a club yet, and have nothing saved, see made-up results (exampleTesting.js) they can't change.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
@@ -14,7 +15,10 @@ import {
   monthsAgo, newId, parseValue, playerResults, saveTesting, showDate, squadAverages, testDetail, testLabel,
   testResults, today, usualBetter,
 } from './TestingData';
+import { useClub } from './components/ClubContext';
+import { EXAMPLE_TESTING } from './exampleTesting';
 import './Testing.css';
+import './components/ClubCode.css';
 
 /* ============================== small pieces ============================== */
 function Change({ test, from, to }) {
@@ -209,7 +213,7 @@ const upIsBetter = (test) => {
 };
 
 /* ============================== squad ============================== */
-function SquadView({ data, test, open, isPhone }) {
+function SquadView({ data, test, open, isPhone, readOnly }) {
   const results = testResults(data, test.id);
   const lastDate = results.length ? results[results.length - 1].date : null;
 
@@ -255,7 +259,7 @@ function SquadView({ data, test, open, isPhone }) {
             <p>{testDetail(test)}</p>
             {test.notes && <p>{test.notes}</p>}
           </div>
-          <button type="button" className="sft-link" onClick={() => open({ view: 'test', test: test.id })}>Edit test</button>
+          {!readOnly && <button type="button" className="sft-link" onClick={() => open({ view: 'test', test: test.id })}>Edit test</button>}
         </div>
         <div className="sft-tiles">
           {tiles.map(([label, value, note]) => (
@@ -364,7 +368,7 @@ function HistoryRow({ data, test, result, before, commit, isPhone }) {
       <th scope="row">{showDate(result.date, !isPhone)}</th>
       <td>{formatValue(test, result.value)}</td>
       <td>{before ? <Change test={test} from={before.value} to={result.value} /> : <span className="sft-change is-same">First test</span>}</td>
-      <td className="is-right"><button type="button" className="sft-link" onClick={start} aria-label={`Edit ${showDate(result.date)} result`}>Edit</button></td>
+      <td className="is-right">{commit && <button type="button" className="sft-link" onClick={start} aria-label={`Edit ${showDate(result.date)} result`}>Edit</button>}</td>
     </tr>
   );
 }
@@ -739,9 +743,10 @@ function PlayersView({ data, open, commit }) {
 /* ============================== page ============================== */
 export default function Testing() {
   const isPhone = useIsPhone();
+  const club = useClub();
   const [params, setParams] = useSearchParams();
-  const [data, setData] = useState(EMPTY);
-  const [state, setState] = useState('loading'); // loading, ready or failed
+  const [saved, setData] = useState(EMPTY);
+  const [loadState, setState] = useState('loading'); // loading, ready or failed
   const [saveError, setSaveError] = useState(false);
 
   useEffect(() => {
@@ -770,7 +775,18 @@ export default function Testing() {
     window.scrollTo({ top: 0 });
   };
 
-  const view = params.get('view');
+  // Not in a club yet and nothing saved: show the made-up results. Analysts can start their own squad.
+  const nothingSaved = saved.players.length === 0 && saved.tests.length === 0;
+  const isExample = club.hasNoClub && loadState !== 'loading' && nothingSaved;
+  const canStart = club.accountType === 'analyst' && loadState === 'ready';
+  const starting = canStart && ['players', 'test'].includes(params.get('view'));
+  const readOnly = isExample && !starting;
+  const data = readOnly ? EXAMPLE_TESTING : saved;
+  let state = loadState;
+  if (club.loading) state = 'loading';
+  else if (readOnly) state = 'ready';
+
+  const view = readOnly ? null : params.get('view');
   const picked = data.tests.find((t) => t.id === params.get('test'));
   const player = data.players.find((p) => p.id === params.get('player'));
   const ordered = useMemo(() => Object.keys(GROUPS).flatMap((g) => data.tests.filter((t) => t.group === g)), [data.tests]);
@@ -783,7 +799,7 @@ export default function Testing() {
   else if (view === 'players') body = <PlayersView data={data} open={open} commit={commit} />;
   else if (view === 'test') body = <TestForm key={picked ? picked.id : 'new'} data={data} editing={picked} open={open} commit={commit} />;
   else if (view === 'record' && test && !needsPlayers) body = <RecordView data={data} startTest={test} open={open} commit={commit} isPhone={isPhone} />;
-  else if (player) body = <PlayerView data={data} player={player} testId={picked?.id} open={open} commit={commit} isPhone={isPhone} />;
+  else if (player) body = <PlayerView data={data} player={player} testId={picked?.id} open={open} commit={readOnly ? undefined : commit} isPhone={isPhone} />;
   else {
     const ready = test && !needsPlayers;
     body = (
@@ -791,9 +807,10 @@ export default function Testing() {
         <header className="sft-head">
           <div className="sft-title is-main"><h1>Testing</h1>{!isPhone && <p>Strength and fitness results for your squad</p>}</div>
           <div className="sft-buttons">
-            <button type="button" className="sft-btn" onClick={() => open({ view: 'players' })}>Players</button>
-            <button type="button" className="sft-btn" onClick={() => open({ view: 'test' })}>Add a test</button>
-            {ready && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
+            {readOnly && canStart && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'players' })}>Start your own squad</button>}
+            {!readOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'players' })}>Players</button>}
+            {!readOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'test' })}>Add a test</button>}
+            {ready && !readOnly && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
           </div>
         </header>
         {needsPlayers && <Empty title="Add your players" text="Paste your squad once, then record results for everyone in one list." button="Add players" onClick={() => open({ view: 'players' })} />}
@@ -801,7 +818,7 @@ export default function Testing() {
         {ready && (
           <div className="sft-main">
             {isPhone ? <TestSelect tests={data.tests} value={test.id} onChange={(id) => open({ test: id })} /> : <TestList tests={data.tests} current={test.id} open={open} />}
-            <SquadView key={test.id} data={data} test={test} open={open} isPhone={isPhone} />
+            <SquadView key={test.id} data={data} test={test} open={open} isPhone={isPhone} readOnly={readOnly} />
           </div>
         )}
       </>
@@ -812,6 +829,11 @@ export default function Testing() {
     <main className={`sft-page ${isPhone ? 'is-phone' : ''}`}>
       <div className="sft-wrap">
         {saveError && <p className="sft-error sft-banner" role="alert">That change was not saved. Check your connection and try again.</p>}
+        {readOnly && state === 'ready' && (
+          <div className="jc-banner" role="note">
+            <span><strong>These are example results, with made-up players.</strong> They'll go once you join a club.</span>
+          </div>
+        )}
         {body}
       </div>
     </main>

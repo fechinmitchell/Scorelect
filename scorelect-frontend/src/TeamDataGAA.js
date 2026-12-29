@@ -956,13 +956,15 @@ function TeamDataGAA() {
                       <td>{index + 1}</td>
                       <td>
                         <Link
-                          to="/team-trends"
+                          to="/analysis/gaa-dashboard"
                           state={{
                             teamName: team.team,
                             userId: activeUserId,
                             gameIds: selectedGameIds,
                             datasetName: selectedDatasetName,
                             year,
+                            view: 'trends',
+                            from: 'Team Data',
                           }}
                         >
                           {team.team}

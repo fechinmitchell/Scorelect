@@ -32,9 +32,14 @@ export const teamOf = (shot) => shot?.team || 'Unknown';
 // Placed balls: frees, 45s, penalties and marks — any outcome
 export const isPlacedBall = (act) => /free|fortyfive|\b45\b|penalty|pen miss|mark/.test(act);
 
+// A game saved without a name is known by its id, which can start with the owner's account id
+// ("abc123/bective_blackhall_..."). Drop that part so it's never shown or counted as a team.
+export const cleanGameName = (name) => String(name || '').split('/').pop();
+
 export function getMatchTeams(gameName = '') {
-  const parts = String(gameName).split('_');
-  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : gameName;
+  const name = cleanGameName(gameName);
+  const parts = name.split('_');
+  return parts.length >= 2 ? `${parts[0]}_${parts[1]}` : name;
 }
 
 // One "game" = the two teams + the match date (same rule Player Data uses to count games)
@@ -49,7 +54,7 @@ export function formatFixture(raw = '') {
 
 // The other team in a game name like "kerry_dublin_championship_2025-07-27"
 export function opponentOf(gameName, team) {
-  const [a, b] = String(gameName || '').split('_');
+  const [a, b] = cleanGameName(gameName).split('_');
   const t = squash(team);
   if (a && b) {
     if (squash(a) === t && squash(b) !== t) return titleCase(b);
@@ -216,7 +221,7 @@ export async function loadShots(userId, gameIds) {
       ...shot,
       _gameId: gameId,
       gameId,
-      gameName: data.gameName || gameId,
+      gameName: data.gameName || cleanGameName(gameId),
       matchDate: shot.matchDate || data.matchDate || null,
     }));
   });

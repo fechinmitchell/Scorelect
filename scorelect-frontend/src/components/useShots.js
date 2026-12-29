@@ -1,5 +1,5 @@
 // src/components/useShots.js
-// The shots for Team Trends, Team Details and the player page, limited to what you're allowed to see:
+// The shots for GAA Analysis (when opened from Player Data or Team Data), Team Details and the player page, limited to what you're allowed to see:
 // - in a club: the club's games (analysts can also open their own)
 // - signed in, no club, nothing saved: the example season
 // - no club yet, but you have saved games: your own games
@@ -8,17 +8,17 @@
 // (or the page was opened from a link), you get all of the games you can see instead.
 import { useEffect, useMemo, useState } from 'react';
 import { useAnalysisData, useClub } from './ClubContext';
-import { DEFAULT_USER_ID, loadShots, resolveSource } from './shotScoring';
+import { DEFAULT_USER_ID, cleanGameName, loadShots, resolveSource } from './shotScoring';
 
 const shotsOf = (games) => games.flatMap((g) => (g.gameData || []).map((shot) => ({
   ...shot,
   _gameId: g.gameId,
   gameId: g.gameId,
-  gameName: g.gameName || g.gameId,
+  gameName: g.gameName || cleanGameName(g.gameId),
   matchDate: shot.matchDate || g.matchDate || null,
 })));
 
-export default function useShots({ userId = null, gameIds = null } = {}) {
+export default function useShots({ userId = null, gameIds = null, skip = false } = {}) {
   const uid = useClub().user?.uid || null;
   const { datasets, loading: dataLoading, fromClub, isExample = false } = useAnalysisData();
   const [result, setResult] = useState({ shots: [], loading: true, error: null, replaced: false });
@@ -30,6 +30,7 @@ export default function useShots({ userId = null, gameIds = null } = {}) {
   );
 
   useEffect(() => {
+    if (skip) return undefined;
     if (!uid || dataLoading) { setResult((r) => ({ ...r, loading: true })); return undefined; }
     let cancelled = false;
     const load = async () => {
@@ -53,7 +54,7 @@ export default function useShots({ userId = null, gameIds = null } = {}) {
       .then((r) => { if (!cancelled) setResult({ ...r, loading: false, error: null }); })
       .catch((e) => { if (!cancelled) setResult({ shots: [], loading: false, error: e.message, replaced: false }); });
     return () => { cancelled = true; };
-  }, [uid, dataLoading, localGames, userId, gameIds]);
+  }, [uid, dataLoading, localGames, userId, gameIds, skip]);
 
   return { ...result, isExample };
 }

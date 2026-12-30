@@ -1,6 +1,7 @@
 // src/HowTo.js
 // How To: short GAA guides with picture steps, laptop and phone.
-// - the front page lists every guide in the order you need them: match day, analysis, your data, testing
+// - the front page lists every guide in the order you need them: match day, analysis, your club, your data, testing
+// - the strip at the top is "Your first match" for analysts, and "Getting started" for players and coaches
 // - each guide opens at /howto?guide=<id> (the browser Back button works)
 // - lookup pages: ?guide=shotmap (pitch and colours), ?guide=numbers, ?guide=problems
 // - add a YouTube link to a guide's `video` field later and it shows at the top of that guide
@@ -8,6 +9,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
+import { useClub } from './components/ClubContext';
 import { GaaPitchMap, GaaPitchLegend, loadMarkerColors, DEFAULT_MARKER_COLORS, MARKER_LABELS } from './components/GaaPitchMap';
 import { PITCH_H, HALF } from './components/gaaData';
 import './HowTo.css';
@@ -211,31 +213,37 @@ export const GUIDES = [
     id: 'setup',
     cat: 'Tagging',
     title: 'Set up a match',
-    blurb: 'Team names, kit colours and your squad',
+    blurb: 'Team names, wind and your squad',
     minutes: 2,
     tryIt: { label: 'Open the pitch', path: '/pitch' },
     video: null,
     steps: [
       {
         title: 'Open the pitch',
-        text: 'Choose Tag a new match on Home, or Pitch in the menu. If the teams are not set up yet, tap the pitch and the Set up match window opens.',
+        text: 'Choose Tag a new match on Home. The Set up match window opens straight away. If you close it, it opens again when you tap the pitch.',
         tip: 'Do this before throw-in, so you are ready for the first shot.',
         art: () => <PitchArt tap={{ fx: 30, fy: 44 }} />,
       },
       {
         title: 'Enter both team names',
         text: 'You need two different names. Pick a kit colour for each team so their shots are easy to tell apart.',
-        tip: 'Spell a team the same way every time. Player Data and Team Trends group games by team name.',
+        tip: 'Spell a team the same way every time. Player Data and Team Data group games by team name.',
         art: () => <FormArt fields={[{ label: 'Home team', value: 'Bective', swatch: '#a78bfa' }, { label: 'Away team', placeholder: 'Team name', error: 'Enter the away team name' }]} />,
       },
       {
+        title: 'Set the wind',
+        text: 'You need this before you can start. Pick the team with the wind behind them, Across or No wind. Then choose the strength, from 1 (light) to 3 (strong).',
+        tip: 'Set it for the 1st half only. It turns around for the 2nd half by itself.',
+        art: () => <SheetArt groups={[{ label: 'Wind behind, 1st half', items: ['Bective', "Navan O'M", 'Across', 'No wind'], cols: 2, on: 0 }, { label: 'Strength', items: ['1', '2', '3'], on: 1 }]} />,
+      },
+      {
         title: 'Add your squad',
-        text: 'Type in your players, or use Paste list to add a whole team sheet at once. Put one player on each line.',
+        text: 'This is optional, because jersey numbers work on their own. To use names, type them in or use Paste list to add a whole team sheet. Put one player on each line.',
         art: () => <FormArt fields={[{ label: 'Paste list', tall: true, value: '11 C. Nolan\n13 D. Ferris\n14 S. Keane\n15 A. Byrne' }]} button="Add players" />,
       },
       {
-        title: 'Save the setup',
-        text: 'Both team names now show in the score strip above the pitch. You are ready to tag.',
+        title: 'Start tagging',
+        text: 'Choose Start tagging. Both team names now show in the score strip above the pitch.',
         art: () => <TilesArt tiles={[{ l: 'Bective', v: '0-00', s: 'home' }, { l: "Navan O'M", v: '0-00', s: 'away' }]} />,
       },
     ],
@@ -276,6 +284,11 @@ export const GUIDES = [
         art: () => <PitchArt shots={MATCH_SHOTS} legend />,
       },
       {
+        title: 'Change the wind if it turns',
+        text: 'Pick a new team or strength above the pitch. On a phone, tap the wind under the half. This changes every shot already tagged in that half.',
+        art: () => <SheetArt groups={[{ label: 'Wind behind, 2nd half', items: ['Bective', "Navan O'M", 'Across', 'No wind'], cols: 2, on: 1 }, { label: 'Strength', items: ['1', '2', '3'], on: 2 }]} />,
+      },
+      {
         title: 'Tag both teams',
         text: 'Tag every shot for both sides, misses included. Without them the score, accuracy and Win/Draw/Loss will be wrong.',
         art: () => <TilesArt tiles={[{ l: 'Bective', v: '2-16', s: '27 shots' }, { l: "Navan O'M", v: '2-11', s: '25 shots' }]} />,
@@ -304,7 +317,7 @@ export const GUIDES = [
       },
       {
         title: 'Add the match date',
-        text: 'Use the day the match was played. It puts the game in the right order in Saved Games, Home and Team Trends.',
+        text: 'Use the day the match was played. It puts the game in the right order in Saved Games, on Home and in Trends.',
         art: () => <FormArt fields={[{ label: 'Match date', value: '05/09/2026' }]} />,
       },
       {
@@ -343,7 +356,7 @@ export const GUIDES = [
       },
       {
         title: 'Look at the players',
-        text: 'Compare each player\'s score with what was expected. One match is a small sample, so check Team Trends before you judge anyone.',
+        text: 'Compare each player\'s score with what was expected. One match is a small sample, so click their name to see their trends before you judge anyone.',
         art: () => <ListArt rows={[{ t: 'C. Nolan', s: 'Bective · 9 shots', right: '+1.6', tone: 'up' }, { t: 'D. Ferris', s: 'Bective · 6 shots', right: '-0.8', tone: 'down' }]} />,
       },
       {
@@ -358,18 +371,23 @@ export const GUIDES = [
     cat: 'Analysis',
     title: 'Use GAA Analysis',
     blurb: 'Filters, totals, shot map and team comparison',
-    minutes: 3,
+    minutes: 4,
     tryIt: { label: 'Open GAA Analysis', path: '/analysis/gaa-dashboard' },
     video: null,
     steps: [
       {
         title: 'Choose your data',
         text: 'Choose Analysis in the menu. It opens with the dataset you used last. Change it in the Data box at the top (on a phone, tap Data).',
-        art: () => <ListArt title="Data" rows={[{ t: 'Bective2026', s: '34 games', on: true }, { t: 'Shared: Club analysis', s: 'shared with you' }, { t: 'Upload a file', s: 'JSON or CSV' }]} />,
+        art: () => <ListArt title="Data" rows={[{ t: 'Bective2026', s: '34 games', on: true }, { t: 'Bective2025', s: '28 games' }, { t: 'Upload a file', s: 'JSON or CSV' }]} />,
+      },
+      {
+        title: 'Pick a tab',
+        text: 'Overview shows the totals, shot map, team comparison and players. Trends shows one team or player match by match. Your filters stay on when you switch.',
+        art: () => <SheetArt groups={[{ label: 'GAA Analysis', items: ['Overview', 'Trends'], on: 0 }]} />,
       },
       {
         title: 'Filter',
-        text: 'Narrow it down by Match, Game, Team, Player or Action. On a phone, tap Filters. Each filter shows as a chip; tap a chip to remove it.',
+        text: 'Narrow it down by Match, Game, Team, Player, Action, Shot type or Year. On a phone, tap Filters. Each filter shows as a chip; tap a chip to remove it.',
         art: () => <SheetArt groups={[{ label: 'Filters on', items: ['Bective v Navan ×', 'C. Nolan ×'], cols: 2 }]} />,
       },
       {
@@ -389,8 +407,8 @@ export const GUIDES = [
         art: () => <H2HArt />,
       },
       {
-        title: 'Sort the players',
-        text: 'Top scorers sit beside the shot map. Below that, sort the full player table by any column (on a phone, use Sort on the player cards).',
+        title: 'Look at the players',
+        text: 'The players are listed under the shot map. Sort them by any column (on a phone, use Sort). Click a player to open their trends.',
         art: () => <ListArt rows={[{ t: 'C. Nolan', s: 'Bective · 9 shots', right: '+1.6', tone: 'up' }, { t: 'M. Coyne', s: 'Navan · 8 shots', right: '+0.4', tone: 'up' }, { t: 'D. Ferris', s: 'Bective · 6 shots', right: '-0.8', tone: 'down' }]} />,
       },
     ],
@@ -412,7 +430,7 @@ export const GUIDES = [
       {
         title: 'Open the preview',
         text: 'Choose Report / PDF at the top (on a phone, the download icon). Check that the right match and teams are showing.',
-        art: () => <SheetArt groups={[{ label: 'GAA Analysis', items: ['Data', 'Filters', 'Report / PDF'], on: 2 }]} />,
+        art: () => <SheetArt groups={[{ label: 'GAA Analysis', items: ['Data', 'Upload a file', 'Report / PDF'], on: 2 }]} />,
       },
       {
         title: 'Download the PDF',
@@ -443,39 +461,136 @@ export const GUIDES = [
       },
       {
         title: 'Open a player',
-        text: 'Click a player, or tap their card on a phone, to see all their numbers.',
+        text: 'Click a player to see their trends in GAA Analysis. On a phone, tap their card to see all their numbers, then choose View trends.',
+        tip: 'The year, games and shot type you chose stay on.',
         art: () => <TilesArt tiles={[{ l: 'Score', v: '3-62', s: '+9.2 vs xScore', tone: 'up' }, { l: 'Shots', v: '82', s: '74% accuracy' }]} />,
+      },
+      {
+        title: 'Follow a player',
+        text: 'When you are looking at your club\'s games, tap the star beside a player. Their season and latest match then show on Home.',
+        art: () => <ListArt rows={[{ t: '★ C. Nolan', s: 'Shows on Home', right: '3-62', on: true }, { t: '☆ S. Keane', s: 'Bective', right: '1-48' }]} />,
+      },
+    ],
+  },
+  {
+    id: 'teams',
+    cat: 'Analysis',
+    title: 'Use Team Data',
+    blurb: 'Compare teams across a season',
+    minutes: 1,
+    tryIt: { label: 'Open Team Data', path: '/team-data-gaa' },
+    video: null,
+    steps: [
+      {
+        title: 'Pick what to include',
+        text: 'Choose the dataset, then the games and the year. Everything on the page follows what you pick.',
+        art: () => <FormArt fields={[{ label: 'Dataset', value: 'Bective2026' }, { label: 'Filter by Year', value: '2026' }]} />,
+      },
+      {
+        title: 'Compare the teams',
+        text: 'Click a column heading to sort by it. Choose Show Per Game to compare teams that have played a different number of games.',
+        art: () => <ListArt title="Points per game" rows={[{ t: 'Bective', s: '14 games', right: '13.9' }, { t: 'Longwood', s: '2 games', right: '12.5' }]} />,
+      },
+      {
+        title: 'Open a team',
+        text: 'Click a team to see its trends in GAA Analysis, with the same games and year.',
+        art: () => <ChartArt />,
       },
     ],
   },
   {
     id: 'trends',
     cat: 'Analysis',
-    title: 'Use Team Trends',
+    title: 'Use Trends',
     blurb: 'Follow a team or player match by match',
-    minutes: 1,
-    tryIt: { label: 'Open Player Data', path: '/player-data-gaa' },
+    minutes: 2,
+    tryIt: { label: 'Open GAA Analysis', path: '/analysis/gaa-dashboard' },
     video: null,
     steps: [
       {
-        title: 'Open it from Player Data',
-        text: 'Go to Player Data and choose Team Trends. The filters you set there stay on.',
-        art: () => <SheetArt groups={[{ label: 'Player Data', items: ['Filters', 'Team Trends'], on: 1 }]} />,
+        title: 'Open the Trends tab',
+        text: 'It is in GAA Analysis, beside Overview. You can also click a player in Player Data, or a team in Team Data, to go straight to theirs.',
+        art: () => <SheetArt groups={[{ label: 'GAA Analysis', items: ['Overview', 'Trends'], on: 1 }]} />,
       },
       {
         title: 'Choose a team or player',
-        text: 'Pick the team, then a player if you want one. Leave Player on All players to see the whole team.',
+        text: 'Use the Team and Player filters. Trends always shows one team. Leave Player on All players to see the whole team.',
         art: () => <FormArt fields={[{ label: 'Team', value: 'Bective' }, { label: 'Player', value: 'All players' }]} />,
       },
       {
         title: 'Choose what to plot',
-        text: 'Pick Score vs xScore, Points vs xP, Goals vs xG, or Shots. When the solid line is above the dashed line, they scored more than expected.',
-        art: () => <ChartArt />,
+        text: 'Pick Score, Points, Goals or Shots. For the first three, a solid line above the dashed line means they scored more than expected. For Shots, the dashed line is how many were scored.',
+        art: () => <ChartArt label="Score" />,
       },
       {
         title: 'Check a match',
-        text: 'Hover over or tap a point to see the opponent and the numbers. Every match is also listed under the chart.',
+        text: 'Hover over or tap the chart to see the opponent, date and numbers. Every match is also listed beside the chart, or below it on a phone.',
         art: () => <ListArt rows={[{ t: 'v Navan', s: '5 Sep · 27 shots', right: '+2.3', tone: 'up' }, { t: 'v Trim', s: '19 Sep · 22 shots', right: '-1.1', tone: 'down' }]} />,
+      },
+    ],
+  },
+
+  /* ---------- your club ---------- */
+  {
+    id: 'join',
+    cat: 'Club',
+    title: 'Join your club',
+    blurb: 'For players and coaches: codes and what you see',
+    minutes: 1,
+    tryIt: { label: 'Go to Home', path: '/' },
+    video: null,
+    steps: [
+      {
+        title: 'Look around the example',
+        text: 'Until you join a club, Scorelect shows Kerry\'s 2025 championship and made-up fitness tests, so you can see how it works. They go once you join.',
+        art: () => <ListArt title="Example" rows={[{ t: 'Kerry 2025', s: '6 games', on: true }, { t: 'Testing', s: '10 made-up players' }]} />,
+      },
+      {
+        title: 'Enter your club code',
+        text: 'Ask your coach or analyst for the code or invite link. On Home, enter it in the box and choose Join. If you closed the box, choose Enter club code.',
+        art: () => <FormArt fields={[{ label: 'Club code or invite link', value: 'K7M2QX' }]} button="Join" />,
+      },
+      {
+        title: 'Check your role',
+        text: 'Everyone joins as a player. If you are a coach, ask the club owner to change your role.',
+        art: () => <ListArt title="Members" rows={[{ t: 'A. Byrne', s: 'Joined today', right: 'Player', on: true }, { t: 'M. Coyne', right: 'Coach' }]} />,
+      },
+      {
+        title: 'Follow players',
+        text: 'Open Player Data and tap the star beside your own name, or anyone else\'s. Their scores then show on Home.',
+        art: () => <ListArt title="Your starred players" rows={[{ t: '★ A. Byrne', s: 'Bective', right: '0-04' }]} />,
+      },
+    ],
+  },
+  {
+    id: 'club',
+    cat: 'Club',
+    title: 'Run your club',
+    blurb: 'For analysts: set up, share games and invite',
+    minutes: 3,
+    tryIt: { label: 'Open Club', path: '/club' },
+    video: null,
+    steps: [
+      {
+        title: 'Set up your club',
+        text: 'Choose Set up a club in the menu. If your club is already on Scorelect, join it with a code instead, then ask the owner to make you an analyst.',
+        art: () => <SheetArt groups={[{ label: 'Your club', items: ['Enter a code', 'Set up a club'], on: 1 }]} />,
+      },
+      {
+        title: 'Choose what to share',
+        text: 'Open Club, then Data, and switch on the datasets your panel should see. The rest stay private to you.',
+        tip: 'New datasets start private, so check this at the start of a season.',
+        art: () => <ListArt title="Shared with the club" rows={[{ t: 'Bective2026', s: '34 games', right: 'On', tone: 'up' }, { t: 'County U20', s: '9 games', right: 'Off' }]} />,
+      },
+      {
+        title: 'Invite your panel',
+        text: 'Copy the invite link, share it on WhatsApp or give out the code. People join straight away as players.',
+        art: () => <FormArt fields={[{ label: 'Code', value: 'K7M2QX' }]} button="Share on WhatsApp" />,
+      },
+      {
+        title: 'Give people roles',
+        text: 'Only the club owner can do this. In Members, choose ⋯ beside a name to make them a coach or an analyst. A club can have 3 analysts, including the owner.',
+        art: () => <ListArt title="Members" rows={[{ t: 'M. Coyne', s: 'Player', right: '⋯', on: true }, { t: 'Make Analyst' }, { t: 'Make Coach' }]} />,
       },
     ],
   },
@@ -527,14 +642,14 @@ export const GUIDES = [
     video: null,
     steps: [
       {
-        title: 'Find a shared dataset',
-        text: 'Datasets someone shared with you are marked Shared. You will see them in Saved Games and in the Data box in GAA Analysis.',
-        art: () => <ListArt title="Data" rows={[{ t: 'Bective2026', s: '34 games' }, { t: 'Shared: Club analysis', s: 'shared with you', on: true }]} />,
+        title: 'Find shared data',
+        text: 'Datasets someone shared with you are marked Shared in Saved Games. Your club\'s datasets show in the Data box in GAA Analysis as soon as you join.',
+        art: () => <ListArt title="Data" rows={[{ t: 'Bective2026', s: '34 games' }, { t: 'Club analysis', s: 'Shared', on: true }]} />,
       },
       {
         title: 'Know what you can do',
         text: 'You can analyse and download a shared dataset. You cannot change it, or move or delete its games.',
-        art: () => <ListArt title="Shared: Club analysis" rows={[{ t: 'Analyse', right: 'Yes', tone: 'up' }, { t: 'Download', right: 'Yes', tone: 'up' }, { t: 'Change or delete', right: 'No', tone: 'down' }]} />,
+        art: () => <ListArt title="Club analysis (shared)" rows={[{ t: 'Analyse', right: 'Yes', tone: 'up' }, { t: 'Download', right: 'Yes', tone: 'up' }, { t: 'Change or delete', right: 'No', tone: 'down' }]} />,
       },
       {
         title: 'Upload a file',
@@ -557,6 +672,7 @@ export const GUIDES = [
       {
         title: 'Add your players',
         text: 'Open Testing in the menu and choose Players. Type or paste one player on each line, then choose Add players. You only do this once.',
+        tip: 'Seeing made-up players? That is the example for people without a club. Analysts can choose Start your own squad.',
         art: () => <FormArt fields={[{ label: 'Add players', tall: true, value: 'C. Nolan\nD. Ferris\nS. Keane\nA. Byrne' }]} button="Add players" />,
       },
       {
@@ -605,6 +721,7 @@ export const GUIDES = [
       {
         title: 'Check the change, then save',
         text: 'Each player shows the change since their last test. A very big change is often a typing mistake, so check it before you save.',
+        tip: 'For now, results are saved only in the browser you enter them in. Use the same device each time, and do not clear its browsing data.',
         art: () => <ListArt rows={[{ t: 'C. Nolan', s: '4:53', right: '8s faster', tone: 'up' }, { t: 'A. Byrne', s: '5:02', right: '3s slower', tone: 'down' }]} />,
       },
     ],
@@ -645,19 +762,26 @@ export const GUIDES = [
 
 export const TERMS = [
   { k: '2-pointer', v: 'A point from outside the 40m arc. It counts as 2. A 45 always counts as 1.' },
-  { k: 'xP (expected points)', v: 'The chance of a shot going over, from 0 to 1. An xP of 0.26 means about 1 in 4 go over from there.' },
+  { k: 'xP (expected points)', v: 'The chance of a shot going over, from 0 to 1. An xP of 0.42 means about 4 in 10 go over from there. It allows for distance, angle, foot, pressure and wind.' },
   { k: 'xG (expected goals)', v: 'The same idea for goal attempts.' },
   { k: 'xScore', v: 'What a shot is worth on average. It is xP (doubled outside the arc) plus 3 times xG.' },
   { k: '+/- vs expected', v: 'Score minus xScore. Above 0 means better finishing than an average player from the same spots.' },
+  { k: 'Wind', v: 'Which team has the wind behind them in each half, and how strong it is, from 1 to 3. A long shot with the wind is expected to go over more often than one against it. Across does not change the numbers.' },
   { k: 'Accuracy', v: 'Shots scored out of shots taken.' },
   { k: 'Placed ball', v: 'A free, mark, 45 or penalty.' },
   { k: 'Rep max', v: 'The most a player can lift for a set number of reps. A 3 rep max is the most they can lift 3 times in a row.' },
   { k: 'Bronco', v: 'A timed 1,200m shuttle run: 20m, 40m and 60m out and back, 5 times.' },
+  { k: 'Club owner', v: 'The person who set up the club. They give people roles, remove members and look after the plan.' },
   { k: 'Dataset', v: 'A group of saved games, such as one team\'s season.' },
 ];
 
 export const PROBLEMS = [
-  { q: 'The Set up match window keeps opening', a: 'Enter both team names. They must be different from each other.' },
+  { q: 'The Set up match window keeps opening', a: 'Enter two different team names, then set the wind. You need all three before you can tag.' },
+  { q: 'I am seeing Kerry\'s games, not ours', a: 'That is the example. Enter your club code on Home and your club\'s games replace it.' },
+  { q: 'I joined my club but there are no games', a: 'Your analyst has not shared any yet. They switch datasets on in Club, then Data.' },
+  { q: 'I cannot tag a match', a: 'Players and coaches can look but not tag. If you are an analyst, ask the club owner to change your role.' },
+  { q: 'I cannot find Team Trends', a: 'It is now the Trends tab in GAA Analysis. Clicking a player or team in Player Data or Team Data opens it too.' },
+  { q: 'The wind was set the wrong way', a: 'Open the game on the pitch and change the wind for that half. It updates every shot in that half. Then save the game again.' },
   { q: 'A 2-pointer only counted as 1', a: 'The tap was inside the 40m arc, or the shot was tagged as a 45. A 45 is always worth 1.' },
   { q: 'The score or Win/Draw/Loss is wrong', a: 'A shot is missing or has the wrong result, team or type. Tag every shot for both teams.' },
   { q: 'A saved game is missing from GAA Analysis', a: 'Check the Data box is on the right dataset, then remove any filters. Only one dataset shows at a time.' },
@@ -665,7 +789,7 @@ export const PROBLEMS = [
   { q: 'The same team is listed twice', a: 'Its name was spelled in two ways. Games are grouped by team name, so use one spelling every time.' },
   { q: 'Games are in the wrong order', a: 'Check the match date on each game. Games are ordered by the date played.' },
   { q: 'The report shows the wrong match or players', a: 'The report follows the filters in GAA Analysis. Change them, then open the report again.' },
-  { q: 'I cannot move or delete a game', a: 'The dataset is shared with you. You can analyse and download it, but not change it.' },
+  { q: 'I cannot move or delete a game', a: 'The dataset is shared with you, or you are a player or coach in the club. You can analyse it, but not change it.' },
   { q: 'A faster time shows as slower progress', a: 'The test was set up with Higher as the better result. Once it has results this is fixed, so add the test again and choose Lower.' },
   { q: 'I cannot change how a test is measured', a: 'It already has results. You can still change its name and notes. To measure it another way, add a new test.' },
 ];
@@ -673,21 +797,29 @@ export const PROBLEMS = [
 const GROUPS = [
   { title: 'On match day', cat: 'Tagging' },
   { title: 'After the match', cat: 'Analysis' },
+  { title: 'Your club', cat: 'Club' },
   { title: 'Your data', cat: 'Your data' },
   { title: 'Strength and fitness', cat: 'Testing' },
 ];
 // Laptop columns on the front page. 'lookup' is the Look something up list.
-const COLUMNS = [['Tagging', 'Testing'], ['Analysis'], ['Your data', 'lookup']];
+const COLUMNS = [['Tagging', 'Testing'], ['Analysis'], ['Club', 'Your data', 'lookup']];
 const LOOKUPS = [
   { id: 'shotmap', title: 'Pitch and shot colours', blurb: 'What the lines and dots mean' },
   { id: 'numbers', title: 'The numbers', blurb: 'xP, xG, xScore, rep max and more' },
   { id: 'problems', title: 'Fix a problem', blurb: 'Quick answers when something looks wrong' },
 ];
 const FIRST_MATCH = [
-  { t: 'Set up the match', d: 'Team names and squad', guide: 'setup' },
+  { t: 'Set up the match', d: 'Team names and wind', guide: 'setup' },
   { t: 'Tag every shot', d: 'Tap the spot, pick the result', guide: 'tag' },
   { t: 'Save the game', d: 'Name, date and dataset', guide: 'save' },
   { t: 'Review it', d: 'Shot map, players and report', guide: 'review' },
+];
+// Players and coaches can't tag, so they get this strip instead
+const FIRST_LOOK = [
+  { t: 'Join your club', d: 'Enter the code from your analyst', guide: 'join' },
+  { t: 'Find your numbers', d: 'Your score against expected', guide: 'players' },
+  { t: 'Follow your progress', d: 'Match by match', guide: 'trends' },
+  { t: 'Learn the numbers', d: 'xP, xScore and more', guide: 'numbers' },
 ];
 const COLOUR_KEY = [
   { kind: 'point', d: '1, or 2 from outside the arc' },
@@ -834,8 +966,9 @@ function LookupPage({ lookup }) {
         <>
           <Definitions items={TERMS} />
           <div className="ht-example">
-            <h2>Example: a shot from 45m out</h2>
-            <p>It has an xP of 0.26. It is outside the arc, so its xScore is 0.26 × 2 = 0.52. If it goes over it adds 2 to the score, which is 1.48 better than expected.</p>
+            <h2>Example: a shot from 42m out</h2>
+            <p>A shot from play, straight in front of goal with no pressure or wind, has an xP of 0.42. It is outside the arc, so its xScore is 0.42 × 2 = 0.84. If it goes over it adds 2 to the score, which is 1.16 better than expected.</p>
+            <p>With a strong wind behind, the xP rises to 0.64. Into a strong wind, it drops to 0.24.</p>
           </div>
         </>
       )}
@@ -848,6 +981,9 @@ function LookupPage({ lookup }) {
 export default function HowTo() {
   const navigate = useNavigate();
   const isPhone = useIsPhone();
+  const club = useClub();
+  const onlyLooking = club.isViewer || (club.hasNoClub && ['player', 'coach'].includes(club.accountType));
+  const firstSteps = onlyLooking ? FIRST_LOOK : FIRST_MATCH;
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState('');
 
@@ -904,7 +1040,7 @@ export default function HowTo() {
       <header className="ht-header">
         <div className="ht-title">
           <h1>How To</h1>
-          {!isPhone && <p>Short guides for match tagging, analysis and player testing</p>}
+          {!isPhone && <p>Short guides for match tagging, analysis, your club and player testing</p>}
         </div>
         <label className="ht-search">
           <IconSearch />
@@ -930,9 +1066,9 @@ export default function HowTo() {
       ) : (
         <main className="ht-home">
           <section className="ht-first" aria-labelledby="ht-first-title">
-            <h2 id="ht-first-title">Your first match</h2>
+            <h2 id="ht-first-title">{onlyLooking ? 'Getting started' : 'Your first match'}</h2>
             <ol>
-              {FIRST_MATCH.map((s, i) => (
+              {firstSteps.map((s, i) => (
                 <li key={s.guide}>
                   <button type="button" onClick={() => open(s.guide)}>
                     <span className="ht-num" aria-hidden="true">{i + 1}</span>

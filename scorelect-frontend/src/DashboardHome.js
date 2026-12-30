@@ -19,6 +19,7 @@ import {
 } from './components/gaaData';
 import useIsPhone from './components/useIsPhone';
 import Welcome from './components/ClubCode';
+import { trialDaysLeft } from './components/clubs';
 import './DashboardHome.css';
 
 const LAST_DATASET_KEY = 'gaaDashboard.lastDataset';
@@ -185,11 +186,15 @@ const DashboardHome = ({ selectedSport }) => {
   const { scouting } = club;
   const viewer = club.isViewer;                 // coaches and players only view
   // Everyone should have a club. Players and coaches can only look until they join one;
-  // analysts can join or set one up, and can tag meanwhile.
+  // analysts can join or set one up. Tagging needs a club with a live plan or trial.
   const waitingForClub = club.hasNoClub && !!club.accountType;
   const lookingWithoutClub = waitingForClub && club.accountType !== 'analyst';
   const onlyLooking = viewer || lookingWithoutClub;
-  const canTag = !viewer && !lookingWithoutClub && club.canEdit;
+  const canTag = club.canTag;
+  const planEnded = !!club.activeClub && !viewer && !canTag;
+  // The owner gets a reminder in the last week of the free trial
+  const daysLeft = club.role === 'owner' ? trialDaysLeft(club.activeClub) : null;
+  const trialEnding = daysLeft !== null && daysLeft <= 7;
   const [joinOpen, setJoinOpen] = useState(false);
   // First steps (who are you, your club code), shown above the example
   const showWelcome = isExample && club.profileReady
@@ -350,11 +355,19 @@ const DashboardHome = ({ selectedSport }) => {
 
   const joinButton = waitingForClub && !showWelcome && <button type="button" className="jc-btn is-primary" onClick={() => setJoinOpen(true)}>{lookingWithoutClub ? 'Enter club code' : 'Join or set up a club'}</button>;
 
+  const trialBanner = trialEnding && (
+    <div className="jc-banner" role="status">
+      <span><strong>Your free trial ends {daysLeft === 0 ? 'today' : daysLeft === 1 ? 'tomorrow' : `in ${daysLeft} days`}.</strong> Pay for the year to keep tagging matches. Your saved matches stay either way.</span>
+      <button type="button" className="jc-btn is-primary" onClick={() => navigate('/club', { state: { tab: 'plan' } })}>Plan and billing</button>
+    </div>
+  );
+
   /* ----- first-time / other sports ----- */
   if (!isGAA || (!loading && !gaaDatasets.length)) {
     return (
       <div className={pageClass}>
         {header}
+        {trialBanner}
         {phoneActions}
         {viewer ? (
           <section className="hm-card hm-start">
@@ -366,6 +379,12 @@ const DashboardHome = ({ selectedSport }) => {
             <h2>Join your club to see your stats</h2>
             <p className="hm-muted">Ask your coach or analyst for the club code.</p>
             {joinButton}
+          </section>
+        ) : !canTag ? (
+          <section className="hm-card hm-start">
+            <h2>{planEnded ? 'Tagging is paused' : 'Set up your club to start tagging'}</h2>
+            <p className="hm-muted">{planEnded ? `${club.activeClub.name}'s plan isn't active (${club.status.label.toLowerCase()}).` : 'You need a club before you can tag matches. If yours is already on Scorelect, join it with a code.'}</p>
+            <button type="button" className="hm-btn hm-btn-hero" onClick={() => navigate('/club', planEnded ? { state: { tab: club.role === 'owner' ? 'plan' : 'members' } } : undefined)}>{planEnded ? 'Open Club' : 'Join or set up a club'}</button>
           </section>
         ) : (
         <section className="hm-card hm-start">
@@ -563,13 +582,22 @@ const DashboardHome = ({ selectedSport }) => {
   );
   const clubBanner = !club.activeClub && club.user && !club.loading && !isExample && !lookingWithoutClub && (
     <button type="button" className="hm-card hm-hint" onClick={() => navigate('/club')}>
-      <span aria-hidden="true">+</span><span><strong>Join or set up your club</strong><small>Share your matches with your players and coaches. They join free.</small></span>
+      <span aria-hidden="true">+</span><span><strong>Join or set up your club</strong><small>You need a club to tag matches. Players and coaches join free.</small></span>
     </button>
+  );
+
+  const pausedBanner = planEnded && (
+    <div className="jc-banner" role="status">
+      <span><strong>Tagging is paused.</strong> {club.activeClub.name}'s plan isn't active ({club.status.label.toLowerCase()}). Everyone can still see your matches.</span>
+      {club.role === 'owner' && <button type="button" className="jc-btn is-primary" onClick={() => navigate('/club', { state: { tab: 'plan' } })}>Plan and billing</button>}
+    </div>
   );
 
   return (
     <div className={pageClass}>
       {header}
+      {pausedBanner}
+      {trialBanner}
       {showWelcome && <Welcome onDone={() => setJoinOpen(false)} />}
       {exampleBanner}
       {phoneActions}

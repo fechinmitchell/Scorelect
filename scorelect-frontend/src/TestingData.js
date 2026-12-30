@@ -1,29 +1,135 @@
-// src/components/testingData.js
+// src/TestingData.js
 // Everything the Testing page knows about tests, players and results.
 //
-// SAVING: loadTesting and saveTesting are the only two functions that touch storage.
-// They use this browser's localStorage for now, so results stay on one device.
-// To save to your own database, change the insides of those two functions and nothing else.
+// SAVING. TESTING_IN_FIREBASE decides where results live:
+//   false  this browser's localStorage, so results stay on one device
+//   true   the club's records in Firestore, so the whole club sees them and players can submit
+//          their own results for an analyst to approve. Turn it on once the database rules are live.
+// People without a club always use localStorage.
 //
 // Shape of the data:
 // {
-//   players: [{ id, name }],
+//   players: [{ id, name, memberUid? }],   // memberUid: the player's own account, set on first approval
 //   tests:   [{ id, group: 'strength' | 'fitness', name, measure, reps, unit, better: 'higher' | 'lower', notes }],
-//   results: [{ id, testId, playerId, date: 'YYYY-MM-DD', value }]   // times are saved in seconds
+//   results: [{ id, testId, playerId, date: 'YYYY-MM-DD', value, submittedBy? }]   // times are saved in seconds
 // }
+// In Firestore: clubs/{clubId}/testPlayers, tests, testResults, and testSubmissions:
+//   { uid, name, testId, date, value, status: 'pending' | 'approved' | 'declined', createdAt, reviewedBy, reviewedAt }
+import {
+  collection, deleteDoc, doc, getDocs, query, serverTimestamp, setDoc, updateDoc, where, writeBatch,
+} from 'firebase/firestore';
+import { firestore } from './firebase';
+
+export const TESTING_IN_FIREBASE = false;
 
 const STORAGE_KEY = 'scorelect.testing.v1';
 export const EMPTY = { players: [], tests: [], results: [] };
 
-export async function loadTesting() {
+const FOLDERS = { players: 'testPlayers', tests: 'tests', results: 'testResults' };
+const FIELDS = {
+  players: ['name', 'memberUid'],
+  tests: ['group', 'name', 'measure', 'reps', 'unit', 'better', 'notes'],
+  results: ['testId', 'playerId', 'date', 'value', 'submittedBy'],
+};
+const folder = (clubId, name) => collection(firestore, 'clubs', clubId, name);
+const pick = (item, fields) => Object.fromEntries(fields.filter((f) => item[f] !== undefined).map((f) => [f, item[f]]));
+
+// Results saved in this browser
+export function loadFromBrowser() {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (!raw) return EMPTY;
   const data = JSON.parse(raw);
   return { players: data.players || [], tests: data.tests || [], results: data.results || [] };
 }
 
-export async function saveTesting(data) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+export async function loadTesting(clubId) {
+  if (!clubId) return loadFromBrowser();
+  const kinds = Object.keys(FOLDERS);
+  const snaps = await Promise.all(kinds.map((k) => getDocs(folder(clubId, FOLDERS[k]))));
+  return Object.fromEntries(kinds.map((k, i) => [k, snaps[i].docs.map((d) => ({ id: d.id, ...pick(d.data(), FIELDS[k]) }))]));
+}
+
+// Writes only what changed, so two analysts working at once don't undo each other
+async function writeChanges(clubId, before, after, uid, extra) {
+  const jobs = [];
+  Object.entries(FOLDERS).forEach(([kind, name]) => {
+    const old = new Map(before[kind].map((item) => [item.id, item]));
+    after[kind].forEach((item) => {
+      const was = old.get(item.id);
+      old.delete(item.id);
+      if (was === item) return;
+      const created = kind === 'results' && !was ? { createdBy: uid, createdAt: serverTimestamp() } : {};
+      jobs.push((b) => b.set(doc(firestore, 'clubs', clubId, name, item.id), { ...pick(item, FIELDS[kind]), ...created }, { merge: true }));
+    });
+    old.forEach((_, id) => jobs.push((b) => b.delete(doc(firestore, 'clubs', clubId, name, id))));
+  });
+  if (extra) jobs.push(extra);
+  for (let i = 0; i < jobs.length; i += 400) {   // Firestore takes 500 changes at a time
+    const batch = writeBatch(firestore);
+    jobs.slice(i, i + 400).forEach((job) => job(batch));
+    // eslint-disable-next-line no-await-in-loop
+    await batch.commit();
+  }
+}
+
+export async function saveTesting(next, { clubId, before = EMPTY, uid } = {}) {
+  if (!clubId) { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); return; }
+  await writeChanges(clubId, before, next, uid);
+}
+
+/* ============================== results players submit (Firestore only) ============================== */
+// Analysts get everything waiting for approval; a player gets their own
+export async function loadSubmissions(clubId, uid, isEditor) {
+  const mine = isEditor ? where('status', '==', 'pending') : where('uid', '==', uid);
+  const snap = await getDocs(query(folder(clubId, 'testSubmissions'), mine));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+export async function submitResult(clubId, { uid, name, testId, date, value }) {
+  const entry = { uid, name, testId, date, value, status: 'pending' };
+  const id = newId();
+  await setDoc(doc(firestore, 'clubs', clubId, 'testSubmissions', id), { ...entry, createdAt: serverTimestamp() });
+  return { id, ...entry };
+}
+
+export const removeSubmission = (clubId, id) => deleteDoc(doc(firestore, 'clubs', clubId, 'testSubmissions', id));
+
+export const declineSubmission = (clubId, id, uid) => updateDoc(doc(firestore, 'clubs', clubId, 'testSubmissions', id), {
+  status: 'declined', reviewedBy: uid, reviewedAt: serverTimestamp(),
+});
+
+// Adds the result, links the player to their account, and marks the submission approved, all together.
+// playerId: an existing player, or 'new' to add them. Returns the new data.
+export async function approveSubmission(clubId, sub, playerId, data, uid) {
+  const id = playerId === 'new' ? newId() : playerId;
+  const players = playerId === 'new'
+    ? [...data.players, { id, name: sub.name, memberUid: sub.uid }]
+    : data.players.map((p) => (p.id === id && p.memberUid !== sub.uid ? { ...p, memberUid: sub.uid } : p));
+  const old = data.results.find((r) => r.testId === sub.testId && r.playerId === id && r.date === sub.date);
+  const result = { id: old ? old.id : newId(), testId: sub.testId, playerId: id, date: sub.date, value: sub.value, submittedBy: sub.uid };
+  const next = { ...data, players, results: [...data.results.filter((r) => r !== old), result] };
+  await writeChanges(clubId, data, next, uid, (b) => b.update(doc(firestore, 'clubs', clubId, 'testSubmissions', sub.id), {
+    status: 'approved', reviewedBy: uid, reviewedAt: serverTimestamp(),
+  }));
+  return next;
+}
+
+// Which player a submission is probably from: their linked account, or the only matching name
+// ("Conor Nolan" matches "C. Nolan"). The analyst can always pick someone else.
+export function guessPlayer(players, sub) {
+  const linked = players.find((p) => p.memberUid === sub.uid);
+  if (linked) return linked.id;
+  const parts = (name) => String(name || '').toLowerCase().replace(/[.]/g, ' ').split(/\s+/).filter(Boolean);
+  const theirs = parts(sub.name);
+  if (theirs.length < 2) return '';
+  const matches = players.filter((p) => {
+    if (p.memberUid) return false;
+    const name = parts(p.name);
+    if (name.length < 2 || name.slice(1).join(' ') !== theirs.slice(1).join(' ')) return false;
+    const initialOnly = name[0].length === 1 || theirs[0].length === 1;
+    return name[0] === theirs[0] || (initialOnly && name[0][0] === theirs[0][0]);
+  });
+  return matches.length === 1 ? matches[0].id : '';
 }
 
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;

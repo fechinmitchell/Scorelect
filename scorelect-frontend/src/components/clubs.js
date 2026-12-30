@@ -9,6 +9,8 @@
 //   clubs/{clubId}/history/{autoId}    at, by, byName, text
 //   invites/{code}                     clubId, clubName, county, colours, active
 //   users/{uid}                        clubIds[], activeClubId
+//   clubs/{clubId}/games/{gameId}      the club's matches, written by the server; they stay when an analyst leaves
+//   savedGames/{uid}/games/{gameId}    matches saved before that, still under the analyst's own account
 import {
   doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection,
   query, orderBy, limit, where, writeBatch, arrayUnion, arrayRemove, serverTimestamp, increment,
@@ -16,11 +18,11 @@ import {
 import { firestore } from '../firebase';
 
 /* ============================== settings ============================== */
-export const CLUB_PRICE_EUR = 100;            // per year
+export const CLUB_PRICE_EUR = 150;            // per year
 export const ANALYST_LIMIT = 3;               // owner + 2 more analysts
-export const FREE_LIMITS = { games: 2, downloads: 1 };
-// Stripe Payment Link for the Club plan. Leave empty until it exists: new clubs then
-// start on a free trial instead of going to payment.
+export const TRIAL_DAYS = 30;                 // starts when the club is set up; no card needed
+// Stripe Payment Link for the Club plan, used by "Pay now". Leave empty until it exists.
+// New clubs always start on the free trial, with or without it.
 export const STRIPE_CLUB_LINK = '';
 // Stripe customer portal for "Manage billing". Empty until set up.
 export const STRIPE_PORTAL_LINK = '';
@@ -93,6 +95,14 @@ export function clubStatus(club) {
   return { active: false, label: club.status || 'Unknown', tone: 'muted' };
 }
 
+// Whole days until the free trial ends: 0 is today. null if the club isn't on a live trial.
+export function trialDaysLeft(club) {
+  const until = club && club.status === 'trial' ? toDate(club.trialUntil) : null;
+  if (!until || until <= new Date()) return null;
+  const midnight = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.round((midnight(until) - midnight(new Date())) / 86400000);
+}
+
 export const canEdit = (role, club) => EDIT_ROLES.includes(role) && clubStatus(club).active;
 
 async function bumpCount(clubId, by) {
@@ -134,6 +144,8 @@ export async function getMyClubs(user) {
       if (!club || !member.exists()) return null;
       return { ...club, myRole: member.data().role, myMember: { id: member.id, ...member.data() } };
     } catch (e) {
+      // No signal: say so, rather than treating it as "not in a club"
+      if (e && e.code === 'unavailable') throw e;
       console.warn('[clubs] could not read club', id, e);
       return null;
     }
@@ -186,11 +198,10 @@ async function freshInvite(clubId, club, user) {
   throw new Error('Could not make an invite code. Please try again.');
 }
 
-export async function createClub(user, { type, name, county, colours, teams, plan }) {
+export async function createClub(user, { type, name, county, colours, teams }) {
   const ref = doc(collection(firestore, 'clubs'));
-  const goingToPay = plan === 'club' && STRIPE_CLUB_LINK;
   const trialUntil = new Date();
-  trialUntil.setDate(trialUntil.getDate() + 30);
+  trialUntil.setDate(trialUntil.getDate() + TRIAL_DAYS);
   const club = {
     type: type === 'county' ? 'county' : 'club',
     name: name.trim(),
@@ -202,8 +213,8 @@ export async function createClub(user, { type, name, county, colours, teams, pla
     ownerEmail: user.email || '',
     analystUids: [user.uid],     // whose saved games make up the club's data
     plan: 'club',
-    status: goingToPay ? 'pending_payment' : 'trial',
-    trialUntil: goingToPay ? null : trialUntil.toISOString(),
+    status: 'trial',
+    trialUntil,                  // a real date, so the database rules can check it
     memberCount: 1,
     createdAt: serverTimestamp(),
   };
@@ -387,7 +398,9 @@ export async function adminDeleteClub(club, by) {
 }
 
 /* ============================== club data ============================== */
-// The club's games are the saved games of its owner and analysts.
+// The club's games: its own (clubs/{id}/games), plus any still saved under its owner's and
+// analysts' accounts. A game the server has moved to the club carries movedFrom ('uid/gameId'),
+// so it isn't counted twice while the old copy is still there.
 // Returns datasets in the same shape as SavedGamesContext: { name: { games: [...] } },
 // each game carrying its gameData so pages don't need to fetch it again.
 export async function loadClubDatasets(club, { editor = false } = {}) {
@@ -398,8 +411,12 @@ export async function loadClubDatasets(club, { editor = false } = {}) {
   if (!editor && !shared.length) return {};
   const chunks = [];
   for (let i = 0; i < shared.length; i += 10) chunks.push(shared.slice(i, i + 10));
-  const reads = uids.map((uid) => {
-    const col = collection(firestore, `savedGames/${uid}/games`);
+  const sources = [
+    { path: `clubs/${club.id}/games`, ofClub: true },
+    ...uids.map((uid) => ({ path: `savedGames/${uid}/games`, uid })),
+  ];
+  const reads = sources.map(({ path }) => {
+    const col = collection(firestore, path);
     if (editor) return getDocs(col).then((snap) => snap.docs);
     // only ask for shared datasets, so the database rules can allow the read
     return Promise.all(chunks.map((c) => getDocs(query(col, where('datasetName', 'in', c)))))
@@ -407,21 +424,25 @@ export async function loadClubDatasets(club, { editor = false } = {}) {
   });
   const datasets = {};
   const results = await Promise.allSettled(reads);
+  const moved = new Set(results[0].status === 'fulfilled' ? results[0].value.map((d) => d.data().movedFrom).filter(Boolean) : []);
   results.forEach((r, i) => {
-    if (r.status !== 'fulfilled') { console.warn('[clubs] could not read games for', uids[i], r.reason); return; }
+    if (r.status !== 'fulfilled') { console.warn('[clubs] could not read games in', sources[i].path, r.reason); return; }
     r.value.forEach((d) => {
       const g = d.data();
+      const { ofClub } = sources[i];
+      if (!ofClub && moved.has(`${sources[i].uid}/${d.id}`)) return;
+      const ownerId = ofClub ? (g.savedBy || club.ownerUid) : sources[i].uid;
       if (g.sport && g.sport !== 'GAA') return;
       const name = g.datasetName || 'Club games';
       if (!editor && !shared.includes(name)) return;
-      if (!datasets[name]) datasets[name] = { games: [], isPublished: false, ownerId: uids[i], savedBy: [], shared: shared.includes(name) };
-      if (!datasets[name].savedBy.includes(uids[i])) datasets[name].savedBy.push(uids[i]);
+      if (!datasets[name]) datasets[name] = { games: [], isPublished: false, ownerId, savedBy: [], shared: shared.includes(name) };
+      if (!datasets[name].savedBy.includes(ownerId)) datasets[name].savedBy.push(ownerId);
       const gd = Array.isArray(g.gameData) ? g.gameData : Object.values(g.gameData || {});
       datasets[name].games.push({
         ...g,
-        gameId: `${uids[i]}/${d.id}`,          // owner/id, so games from two analysts never clash
+        gameId: `${ofClub ? 'club' : ownerId}/${d.id}`,   // where it's saved + id, so two games never clash
         docId: d.id,
-        ownerId: uids[i],
+        ownerId,
         gameName: g.gameName || d.id,
         sport: g.sport || 'GAA',
         gameDataCount: gd.length,

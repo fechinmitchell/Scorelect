@@ -1,0 +1,15 @@
+/* src/TestingSubmissions.css: results players send in, and the analyst's approval list */
+.sft-subs { margin-bottom: 20px; }
+.sft-subs h2 { margin: 0 0 4px; }
+.sft-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px 20px; padding: 14px 0; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.sft-subs h2 + .sft-sub { border-top: 0; }
+.sft-sub > div:not(.sft-actions) { display: grid; gap: 2px; min-width: 0; }
+.sft-sub > div:not(.sft-actions) > span:not(.sft-change):not(.sft-error) { color: #b6b3c4; font-size: 14px; }
+.sft-sub.is-approval { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(200px, 1.3fr) auto; }
+.sft-sub .sft-field, .sft-sub .sft-actions { margin: 0; }
+.sft-sub .sft-actions { display: flex; gap: 8px; }
+.sft-page.is-phone .sft-sub.is-approval { grid-template-columns: minmax(0, 1fr) auto; }
+.sft-page.is-phone .sft-sub.is-approval .sft-field, .sft-page.is-phone .sft-sub.is-approval .sft-actions { grid-column: 1 / -1; }
+.sft-page.is-phone .sft-sub.is-approval .sft-actions .sft-btn { flex: 1; }
+.sft-page.is-phone .sft-sub:not(.is-approval) { grid-template-columns: minmax(0, 1fr) auto; }
+.sft-page.is-phone .sft-sub:not(.is-approval) .sft-change { grid-column: 1; grid-row: 2; }

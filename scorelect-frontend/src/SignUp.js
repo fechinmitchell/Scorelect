@@ -1,6 +1,6 @@
 // src/SignUp.js
-// Say whether you're a player, coach or analyst. Analysts pick Free (just you) or Club (set up
-// your club next). Players and coaches enter their club code on Home after signing up.
+// Say whether you're a player, coach or analyst. Analysts pick Free (look around, or join a
+// club) or Club (set up your club next). Tagging needs a club. Players and coaches enter their club code on Home after signing up.
 // Opened from a club invite link: no plan choice, you join that club for free.
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -10,7 +10,7 @@ import { firestore } from './firebase';
 import AuthShell, { PasswordField, authErrorText } from './AuthShell';
 import { PENDING_INVITE_KEY, useClub } from './components/ClubContext';
 import { ACCOUNT_TYPES } from './components/ClubCode';
-import { CLUB_PRICE_EUR, FREE_LIMITS, getInvite } from './components/clubs';
+import { CLUB_PRICE_EUR, TRIAL_DAYS, getInvite } from './components/clubs';
 
 const PLANS = [
   {
@@ -18,14 +18,15 @@ const PLANS = [
     name: 'Free',
     price: '€0',
     per: '',
-    points: ['Tag and analyse your matches', `Save ${FREE_LIMITS.games} games`, `${FREE_LIMITS.downloads} download`],
+    points: ['Explore the example matches', 'Join a club that already pays'],
+    note: "You can't tag matches on this plan.",
   },
   {
     id: 'club',
     name: 'Club',
     price: `€${CLUB_PRICE_EUR}`,
     per: '/ year',
-    points: ['For a club or county team', 'Players and coaches join free', 'Unlimited games and downloads'],
+    points: [`Free for the first ${TRIAL_DAYS} days`, 'Tag, save and download matches', 'Players and coaches join free'],
   },
 ];
 
@@ -126,6 +127,7 @@ const SignUp = () => {
                 <span className="au-price">{p.price}<small>{p.per}</small></span>
               </span>
               <ul>{p.points.map((pt) => <li key={pt}>{pt}</li>)}</ul>
+              {p.note && <small style={{ display: 'block', marginTop: 8 }}>{p.note}</small>}
             </label>
           ))}
         </fieldset>
@@ -157,7 +159,7 @@ const SignUp = () => {
         </button>
         {!invite && ['player', 'coach'].includes(accountType) && <p className="au-fine">Next, you'll enter your club code.</p>}
         {!invite && isAnalyst && plan === 'free' && <p className="au-fine">Next, you'll join your club or set one up.</p>}
-        {!invite && isAnalyst && plan === 'club' && <p className="au-fine">You'll set up your club next. Payment comes after that.</p>}
+        {!invite && isAnalyst && plan === 'club' && <p className="au-fine">You'll set up your club next. Your {TRIAL_DAYS}-day free trial starts then, with no card needed.</p>}
 
         <div className="au-switch">
           <span>Already have an account?</span>

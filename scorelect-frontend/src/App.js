@@ -58,6 +58,7 @@ import SessionEditor from './SessionEditor';
 import SessionDetail from './SessionDetail';
 import ManualTagging from './ManualTagging';
 import DashboardHome from './DashboardHome';
+import TagGate from './components/TagGate';
 import Players from './Players';
 import AnalysisSoccer from './AnalysisSoccer';
 import ManualTaggingSoccer from './ManualTaggingSoccer';
@@ -299,16 +300,16 @@ const App = () => {
                   <Route path="/session-detail/:sessionId" element={<SessionDetail />} />
                   <Route path="/players/:sport" element={<Players />} />
                   <Route path="/players" element={<Players />} />
-                  <Route path="/tagging/manual" element={<ManualTagging />} />
+                  <Route path="/tagging/manual" element={<TagGate><ManualTagging /></TagGate>} />
                   <Route path="/dashboard" element={<DashboardHome onNavigate={handleNavigate} selectedSport={selectedSport} />} />
                   <Route path="/analysis-soccer" element={<AnalysisSoccer />} />
-                  <Route path="/soccer-pitch" element={<SoccerPitch />} />
-                  <Route path="/manual-tagging-soccer" element={<ManualTaggingSoccer />} />
-                  <Route path="/ai-tagging-soccer" element={<AIAssistedTaggingSoccer />} />
+                  <Route path="/soccer-pitch" element={<TagGate><SoccerPitch /></TagGate>} />
+                  <Route path="/manual-tagging-soccer" element={<TagGate><ManualTaggingSoccer /></TagGate>} />
+                  <Route path="/ai-tagging-soccer" element={<TagGate><AIAssistedTaggingSoccer /></TagGate>} />
                   <Route path="/ai-training-model-arena" element={<AITrainingModelArena />} /> {/* Add this route */}
 
                   {/* --------------- pitch route --------------- */}
-                  <Route path="/pitch" element={renderSelectedSport()} />
+                  <Route path="/pitch" element={<TagGate>{renderSelectedSport()}</TagGate>} />
 
                   {/* --------------- AI dashboard (layout + nested tabs) --------------- */}
                   <Route path="/ai-dashboard/*" element={<AIGAADashboard />} />

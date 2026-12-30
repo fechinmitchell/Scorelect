@@ -10,6 +10,7 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
 import { useClub } from './components/ClubContext';
+import { TESTING_IN_FIREBASE } from './TestingData';
 import { GaaPitchMap, GaaPitchLegend, loadMarkerColors, DEFAULT_MARKER_COLORS, MARKER_LABELS } from './components/GaaPitchMap';
 import { PITCH_H, HALF } from './components/gaaData';
 import './HowTo.css';
@@ -573,7 +574,7 @@ export const GUIDES = [
     steps: [
       {
         title: 'Set up your club',
-        text: 'Choose Set up a club in the menu. If your club is already on Scorelect, join it with a code instead, then ask the owner to make you an analyst.',
+        text: 'Choose Set up a club in the menu. You need a club before you can tag, and new clubs start with a free trial. If yours is already on Scorelect, join with its code instead, then ask the owner to make you an analyst.',
         art: () => <SheetArt groups={[{ label: 'Your club', items: ['Enter a code', 'Set up a club'], on: 1 }]} />,
       },
       {
@@ -721,11 +722,32 @@ export const GUIDES = [
       {
         title: 'Check the change, then save',
         text: 'Each player shows the change since their last test. A very big change is often a typing mistake, so check it before you save.',
-        tip: 'For now, results are saved only in the browser you enter them in. Use the same device each time, and do not clear its browsing data.',
+        tip: TESTING_IN_FIREBASE ? 'If a player sends in their own result, it waits at the top of Testing until you approve or decline it.' : 'For now, results are saved only in the browser you enter them in. Use the same device each time, and do not clear its browsing data.',
         art: () => <ListArt rows={[{ t: 'C. Nolan', s: '4:53', right: '8s faster', tone: 'up' }, { t: 'A. Byrne', s: '5:02', right: '3s slower', tone: 'down' }]} />,
       },
     ],
   },
+  ...(TESTING_IN_FIREBASE ? [{
+    id: 'testing-submit',
+    cat: 'Testing',
+    title: 'Submit your own result',
+    blurb: 'For players: send in a score for approval',
+    minutes: 1,
+    tryIt: { label: 'Open Testing', path: '/testing' },
+    video: null,
+    steps: [
+      {
+        title: 'Send it in',
+        text: 'Open Testing and choose Submit a result. Pick the test and the date, then type your result.',
+        art: () => <FormArt fields={[{ label: 'Test', value: 'Bench press, 3 rep max' }, { label: 'Result, in kg', value: '95' }]} button="Submit result" />,
+      },
+      {
+        title: 'Wait for approval',
+        text: 'Your analyst checks it first. Once approved, it joins the squad results. Until then you can withdraw it.',
+        art: () => <ListArt title="Your submitted results" rows={[{ t: '95 kg', s: 'Bench press', right: 'Waiting', on: true }]} />,
+      },
+    ],
+  }] : []),
   {
     id: 'testing-trends',
     cat: 'Testing',
@@ -779,7 +801,7 @@ export const PROBLEMS = [
   { q: 'The Set up match window keeps opening', a: 'Enter two different team names, then set the wind. You need all three before you can tag.' },
   { q: 'I am seeing Kerry\'s games, not ours', a: 'That is the example. Enter your club code on Home and your club\'s games replace it.' },
   { q: 'I joined my club but there are no games', a: 'Your analyst has not shared any yet. They switch datasets on in Club, then Data.' },
-  { q: 'I cannot tag a match', a: 'Players and coaches can look but not tag. If you are an analyst, ask the club owner to change your role.' },
+  { q: 'I cannot tag a match', a: 'Only the owner and analysts of a club can tag. Set up your club, or ask its owner to make you an analyst. Tagging also pauses if the trial or plan has ended.' },
   { q: 'I cannot find Team Trends', a: 'It is now the Trends tab in GAA Analysis. Clicking a player or team in Player Data or Team Data opens it too.' },
   { q: 'The wind was set the wrong way', a: 'Open the game on the pitch and change the wind for that half. It updates every shot in that half. Then save the game again.' },
   { q: 'A 2-pointer only counted as 1', a: 'The tap was inside the 40m arc, or the shot was tagged as a 45. A 45 is always worth 1.' },

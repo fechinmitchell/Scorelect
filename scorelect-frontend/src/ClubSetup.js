@@ -1,11 +1,12 @@
 // src/ClubSetup.js
-// The analyst sets up their club or county team and picks a plan.
+// The analyst sets up their club or county team. Every new club starts on the free trial;
+// they pay later from Club, then Plan & billing.
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import { useClub } from './components/ClubContext';
 import {
-  CLUB_PRICE_EUR, ANALYST_LIMIT, FREE_LIMITS, COUNTIES, TEAM_OPTIONS, STRIPE_CLUB_LINK,
+  CLUB_PRICE_EUR, ANALYST_LIMIT, TRIAL_DAYS, COUNTIES, TEAM_OPTIONS,
   createClub, initials,
 } from './components/clubs';
 import useIsPhone from './components/useIsPhone';
@@ -48,16 +49,11 @@ export default function ClubSetup() {
     if (!allTeams.length) { setError('Pick at least one team.'); return; }
     setSaving(true);
     try {
-      const club = await createClub(user, { type, name, county, colours, teams: allTeams, plan });
+      const club = await createClub(user, { type, name, county, colours, teams: allTeams });
       await refresh();
-      if (STRIPE_CLUB_LINK) {
-        const url = `${STRIPE_CLUB_LINK}?client_reference_id=${encodeURIComponent(club.id)}${user.email ? `&prefilled_email=${encodeURIComponent(user.email)}` : ''}`;
-        window.location.href = url;
-        return;
-      }
       await Swal.fire({
         title: `${club.name} is set up`,
-        html: 'You\'re on a free 30-day trial while payments are being set up.<br/>Next, invite your panel.',
+        html: `Your free ${TRIAL_DAYS}-day trial has started.<br/>Next, invite your panel.`,
         icon: 'success',
         confirmButtonText: 'Invite my panel',
         ...SWAL,
@@ -163,11 +159,11 @@ export default function ClubSetup() {
               <span className="cl-spacer" />
               <b>€{CLUB_PRICE_EUR}</b><small className="cl-muted">/ year</small>
             </span>
-            <small>For a club or county panel. You run it; everyone else joins free.</small>
+            <small>Free for the first {TRIAL_DAYS} days, no card needed. You run it; everyone else joins free.</small>
             <ul>
               <li>You + {ANALYST_LIMIT - 1} more analysts</li>
               <li>Unlimited players & coaches</li>
-              <li>Unlimited games and teams</li>
+              <li>Tag and save unlimited games</li>
               <li>Reports and downloads</li>
               <li>Invite link and club code</li>
               <li>Players can star players to follow</li>
@@ -180,20 +176,19 @@ export default function ClubSetup() {
               <span className="cl-spacer" />
               <b>€0</b>
             </span>
-            <small>Try it on your own matches first.</small>
+            <small>Look around before you set up a club.</small>
             <ul>
-              <li>Tag and analyse</li>
-              <li>Save {FREE_LIMITS.games} games</li>
-              <li>{FREE_LIMITS.downloads} download</li>
-              <li className="is-no">No players, coaches or extra analysts</li>
+              <li>Explore the example matches</li>
+              <li>Join a club that already pays</li>
+              <li className="is-no">No tagging</li>
             </ul>
           </label>
 
           {error && <div className="cl-alert is-error" role="alert">{error}</div>}
           <button type="submit" className="cl-btn cl-btn-primary cl-btn-block" disabled={saving}>
-            {saving ? 'Setting up…' : plan === 'free' ? 'Continue on Free' : STRIPE_CLUB_LINK ? 'Create club and pay' : 'Create club'}
+            {saving ? 'Setting up…' : plan === 'free' ? 'Continue on Free' : 'Start free trial'}
           </button>
-          <small className="cl-muted cl-center">Start on Free and upgrade any time; your games come with you.</small>
+          <small className="cl-muted cl-center">{plan === 'free' ? 'You can set up a club any time.' : `After the trial, it's €${CLUB_PRICE_EUR} a year. You won't be charged automatically.`}</small>
         </section>
       </form>
     </div>

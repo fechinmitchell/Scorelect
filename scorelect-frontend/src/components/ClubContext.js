@@ -47,6 +47,8 @@ export function ClubProvider({ children }) {
   const [profile, setProfile] = useState({ uid: null, accountType: null, joinSkipped: false });
   const [clubsCheckedFor, setClubsCheckedFor] = useState(null); // uid whose clubs loaded without an error
 
+  const [clubsError, setClubsError] = useState(false);          // the last check for your clubs failed
+
   const [authReady, setAuthReady] = useState(false); // true once we know whether anyone is signed in
 
   useEffect(() => onAuthStateChanged(getAuth(), (u) => {
@@ -57,6 +59,7 @@ export function ClubProvider({ children }) {
   const refresh = useCallback(async () => {
     if (!user) { setClubs([]); setActiveClubId(null); setLoading(false); return; }
     setLoading(true);
+    setClubsError(false);
     try {
       const res = await getMyClubs(user);
       setClubs(res.clubs);
@@ -64,6 +67,7 @@ export function ClubProvider({ children }) {
       setClubsCheckedFor(user.uid);
     } catch (e) {
       console.warn('[ClubContext] could not load clubs', e);
+      setClubsError(true);
     } finally {
       setLoading(false);
     }
@@ -226,6 +230,10 @@ export function ClubProvider({ children }) {
     loading,
     canEdit: !activeClub || (EDIT_ROLES.includes(role) && status.active),
     isViewer: !!activeClub && !EDIT_ROLES.includes(role),
+    // Tagging needs a club with a live plan or trial, and to be its owner or an analyst
+    canTag: isAdmin || (!!activeClub && EDIT_ROLES.includes(role) && status.active),
+    clubsReady: !!user && clubsCheckedFor === user.uid,
+    clubsError,
     stars: activeClub ? (activeClub.myMember?.stars || []) : ownStars,
     hasNoClub,
     accountType: profile.accountType,
@@ -244,7 +252,7 @@ export function ClubProvider({ children }) {
     reloadClubData: () => setDataVersion((v) => v + 1),
     switchClub,
     updateStars,
-  }), [user, authReady, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, clubDataFor, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, profile, reloadProfile, saveProfile, joinClub]);
+  }), [user, authReady, isAdmin, clubs, activeClub, role, status, loading, visibleClubDatasets, clubDataLoading, clubDataFor, scouting, saveScouting, saveSharing, refresh, switchClub, updateStars, ownStars, hasNoClub, clubsCheckedFor, clubsError, profile, reloadProfile, saveProfile, joinClub]);
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;
 }
@@ -252,7 +260,7 @@ export function ClubProvider({ children }) {
 export function useClub() {
   return useContext(ClubContext) || {
     user: null, authReady: false, isAdmin: false, clubs: [], activeClub: null, role: null, status: clubStatus(null),
-    loading: false, canEdit: true, isViewer: false, stars: [], hasNoClub: false,
+    loading: false, canEdit: true, isViewer: false, canTag: false, clubsReady: false, clubsError: false, stars: [], hasNoClub: false,
     accountType: null, joinSkipped: false, profileReady: false, reloadProfile: async () => {}, saveProfile: async () => {}, joinClub: async () => {}, clubDatasets: {}, clubDataLoading: false,
     scouting: settingsFor(null, null), saveScouting: async () => {}, saveSharing: async () => {}, canSeeScouting: true,
     refresh: () => {}, reloadClubData: () => {}, switchClub: () => {}, updateStars: () => {},

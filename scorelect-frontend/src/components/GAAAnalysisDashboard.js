@@ -16,7 +16,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { firestore } from '../firebase';
 import { useAuth } from '../AuthContext';
 import { useUser } from '../UserContext';
-import { useAnalysisData } from './ClubContext';
+import { useAnalysisData, useClub } from './ClubContext';
 import { useCalibrationModel } from './Model2026';
 import { formatFixture, matchesShotType, matchesYear } from './shotScoring';
 import useShots from './useShots';
@@ -657,6 +657,7 @@ export default function GAAAnalysisDashboard() {
   // Your club's games when you're in a club, otherwise your own saved games
   // (or the example season if you have neither)
   const savedCtx = useAnalysisData();
+  const club = useClub();
   const { datasets = {}, fetchFullGameData, sourceKey, isExample = false } = savedCtx;
   const { calibrationModel } = useCalibrationModel();
 
@@ -1123,10 +1124,10 @@ export default function GAAAnalysisDashboard() {
   const emptyState = (
     <section className="gd-card gd-empty">
       <h2>No data yet</h2>
-      <p>Tag a match and save it, or upload a JSON or CSV export from Scorelect.</p>
+      <p>{club.canTag ? 'Tag a match and save it, or upload a JSON or CSV export from Scorelect.' : 'Upload a JSON or CSV export from Scorelect.'}</p>
       <div className="gd-empty-actions">
         <button type="button" className="gd-btn gd-btn-primary" onClick={openUpload}>{iconUpload}Upload a file</button>
-        <button type="button" className="gd-btn" onClick={() => navigate('/pitch')}>Tag a match</button>
+        {club.canTag && <button type="button" className="gd-btn" onClick={() => navigate('/pitch')}>Tag a match</button>}
       </div>
     </section>
   );

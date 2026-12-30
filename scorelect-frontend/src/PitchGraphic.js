@@ -4,8 +4,6 @@ import Modal from 'react-modal';
 import Konva from 'konva';
 import html2canvas from 'html2canvas';
 import { getAuth, onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { firestore } from './firebase';
 import { useNavigate, useLocation } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import './PitchGraphic.css';
@@ -15,7 +13,6 @@ import './PitchGraphicLaptop.css';
 import './PitchGraphicExtras.css';
 import { useCalibrationModel } from './components/Model2026';
 import { evaluateShot } from './components/shotScoring';
-import { onSnapshot } from 'firebase/firestore'; // Add this import
 import { GameContext } from './GameContext'; // Import GameContext
 import { SavedGamesContext } from './components/SavedGamesContext';
 import { Rnd } from 'react-rnd';
@@ -78,7 +75,6 @@ const PitchGraphic = () => {
   const [screenshotPlayer, setScreenshotPlayer] = useState('');
   const [screenshotAction, setScreenshotAction] = useState('');
   const stageRef = useRef();
-  const [downloadsRemaining, setDownloadsRemaining] = useState(1);
   const [user, setUser] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -319,7 +315,6 @@ const PitchGraphic = () => {
     }));
   };
   const [showSetupTeamsContainer, setShowSetupTeamsContainer] = useState(false);
-  const [userType, setUserType] = useState('free'); // Initialize userType state
   const lightStripeColor = '#228B22'; // Light green
   const darkStripeColor = '#006400';  // Slightly darker green
 
@@ -520,23 +515,8 @@ const PitchGraphic = () => {
     //   </div>
     // ); */
     
-    // 2) "Download Data" (custom modal) – respects free‑user limits, uses uploadedDataset if present
+    // 2) "Download Data" (custom modal) – uses uploadedDataset if present
     const handleCustomDownload = async () => {
-      // free‑user quota check
-      if (userType === 'free' && downloadsRemaining <= 0) {
-        handlePremiumFeatureAccess('Download Data');
-        return;
-      }
-      if (userType === 'free') {
-        setDownloadsRemaining(downloadsRemaining - 1);
-        const auth = getAuth(), u = auth.currentUser;
-        if (u) {
-          await setDoc(doc(firestore, 'users', u.uid), { downloadsRemaining: downloadsRemaining - 1 }, { merge: true });
-        } else {
-          localStorage.setItem('downloadCount', (downloadsRemaining - 1).toString());
-        }
-      }
-
       // build the payload, preferring the uploadedDataset
       const datasetPayload = uploadedDataset || {
         name: selectedDataset || newDatasetName || 'My Dataset',
@@ -669,28 +649,8 @@ const PitchGraphic = () => {
       }
     }, [isSaveModalOpen, team1, team2]);
 
-    const handlePremiumFeatureAccess = (featureName) => {
-    Swal.fire({
-      title: 'Upgrade Required',
-      text: `Access to "${featureName}" is a premium feature. Please upgrade to unlock this functionality.`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonText: 'Upgrade Now',
-      cancelButtonText: 'Cancel',
-    }).then((result) => {
-      if (result.isConfirmed) {
-        // Redirect to the upgrade page
-        navigate('/signup');
-      }
-    });
-  };
-
     // Create handleOpenSaveModal
   const handleOpenSaveModal = () => {
-    if (userType === '') {
-      handlePremiumFeatureAccess('Save Game');
-      return;
-    }
     setIsSaveModalOpen(true);
   };
 
@@ -724,11 +684,6 @@ const PitchGraphic = () => {
 const handleSaveGame = async () => {
   console.log('handleSaveGame called'); // Debugging statement
 
-  if (userType === '') {
-    console.log('User is free. Prompting for upgrade.'); // Debugging statement
-    handlePremiumFeatureAccess('Save Game');
-    return;
-  }
 
   // if (!gameName.trim()) {
   //   Swal.fire('Invalid Game Name', 'Please enter a valid game name.', 'warning');
@@ -1000,59 +955,8 @@ const buildGameName = () => {
   // (The old single-letter keypress shortcuts were removed: they set action types
   // that no longer exist and clashed with the shot dialog shortcuts.)
 
-  useEffect(() => {
-    const auth = getAuth();
-    onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setUser(user);
-        const docRef = doc(firestore, 'users', user.uid);
-
-        // Use onSnapshot to listen for real-time updates
-        const unsubscribe = onSnapshot(docRef, (docSnap) => {
-          if (docSnap.exists()) {
-            const userData = docSnap.data();
-            setUserType(userData.role || 'free'); // Changed from userData.userType to userData.role
-
-            // Handle downloadsRemaining
-            const lastDownloadDate = userData.lastDownloadDate;
-            const today = new Date().toLocaleDateString();
-            if (lastDownloadDate === today) {
-              setDownloadsRemaining(userData.downloadsRemaining);
-            } else {
-              setDoc(docRef, { lastDownloadDate: today, downloadsRemaining: FREE_USER_DOWNLOAD_LIMIT }, { merge: true });
-              setDownloadsRemaining(FREE_USER_DOWNLOAD_LIMIT);
-            }
-            
-          } else {
-            // If user document doesn't exist, create it with default values
-            setDoc(docRef, {
-              role: 'free', // Changed from userType to role
-              lastDownloadDate: new Date().toLocaleDateString(),
-              downloadsRemaining: FREE_USER_DOWNLOAD_LIMIT,
-            });
-            setUserType('free');
-            setDownloadsRemaining(FREE_USER_DOWNLOAD_LIMIT);
-          }
-        });
-
-        // Cleanup subscription on unmount
-        return () => unsubscribe();
-      } else {
-        // Handle unauthenticated users
-        setUserType('free');
-        const storedDownloadCount = localStorage.getItem('downloadCount');
-        const lastDownloadDate = localStorage.getItem('lastDownloadDate');
-        const today = new Date().toLocaleDateString();
-        if (lastDownloadDate === today) {
-          setDownloadsRemaining(parseInt(storedDownloadCount, 10) || FREE_USER_DOWNLOAD_LIMIT);
-        } else {
-          localStorage.setItem('lastDownloadDate', today);
-          localStorage.setItem('downloadCount', FREE_USER_DOWNLOAD_LIMIT.toString());
-          setDownloadsRemaining(FREE_USER_DOWNLOAD_LIMIT);
-        }
-      }
-    });
-  }, []);
+  // Who can tag and save is decided by the club's plan (TagGate and the server), not per person
+  useEffect(() => onAuthStateChanged(getAuth(), (u) => { if (u) setUser(u); }), []);
   
 
   // Update the handleClick function to correctly light up indicators without showing messages every time
@@ -1430,19 +1334,11 @@ const buildGameName = () => {
 
   // Update toggleDownloadModal
   const toggleDownloadModal = () => {
-    if (userType === 'free') {
-      handlePremiumFeatureAccess('Download Filtered Data');
-      return;
-    }
     setIsDownloadModalOpen(!isDownloadModalOpen);
   };
   
   // Update toggleScreenshotModal
   const toggleScreenshotModal = () => {
-    if (userType === 'free') {
-      handlePremiumFeatureAccess('Download Screenshot');
-      return;
-    }
     setIsScreenshotModalOpen(!isScreenshotModalOpen);
   };
   
@@ -1710,24 +1606,8 @@ const buildGameName = () => {
     });
   };
 
-  const FREE_USER_DOWNLOAD_LIMIT = 10; // Set the new free download limit
-
   // 3) Legacy "Download Data" button (no custom modal) — same dataset logic
   const handleDownloadData = async () => {
-    if (userType === 'free') {
-      if (downloadsRemaining <= 0) {
-        handlePremiumFeatureAccess('Download Data');
-        return;
-      }
-      setDownloadsRemaining(downloadsRemaining - 1);
-      const auth = getAuth(), u = auth.currentUser;
-      if (u) {
-        await setDoc(doc(firestore, 'users', u.uid), { downloadsRemaining: downloadsRemaining - 1 }, { merge: true });
-      } else {
-        localStorage.setItem('downloadCount', (downloadsRemaining - 1).toString());
-      }
-    }
-
     const ds = uploadedDataset || {
       name: selectedDataset || newDatasetName || 'My Dataset',
       description: '',
@@ -1764,11 +1644,6 @@ const buildGameName = () => {
 
   // 4) Download only the filtered coords
   const handleDownloadFilteredData = async () => {
-    if (userType === 'free') {
-      handlePremiumFeatureAccess('Download Filtered Data');
-      return;
-    }
-
     const filteredCoords = coords.filter(c => 
       (!downloadTeam   || c.team       === downloadTeam) &&
       (!downloadPlayer || c.playerName === downloadPlayer) &&
@@ -2550,15 +2425,8 @@ const handleUploadRawData = (event) => {
           <div className="pg-m-grid">
             <button type="button" className="pg-m-btn is-primary" onClick={fromTools(handleOpenSaveModal)}>Save game</button>
             <button type="button" className="pg-m-btn" onClick={fromTools(toggleModal)}>Review data</button>
-            <button type="button" className="pg-m-btn" onClick={fromTools(() => {
-              if (userType === 'free' && downloadsRemaining <= 0) {
-                handlePremiumFeatureAccess('Download Data');
-                return;
-              }
-              setIsCustomDownloadModalOpen(true);
-            })}>
+            <button type="button" className="pg-m-btn" onClick={fromTools(() => setIsCustomDownloadModalOpen(true))}>
               Download data
-              <small>{userType === 'free' ? `${downloadsRemaining} left today` : 'Unlimited'}</small>
             </button>
             <button type="button" className="pg-m-btn" onClick={fromTools(toggleDownloadModal)}>Filtered download</button>
             <button type="button" className="pg-m-btn" onClick={fromTools(toggleScreenshotModal)}>Screenshot</button>
@@ -2959,10 +2827,6 @@ const handleUploadRawData = (event) => {
   };
 
   const openDownloadData = () => {
-    if (userType === 'free' && downloadsRemaining <= 0) {
-      handlePremiumFeatureAccess('Download Data');
-      return;
-    }
     setIsCustomDownloadModalOpen(true);
   };
 
@@ -3018,7 +2882,6 @@ const handleUploadRawData = (event) => {
           <div className="pg-d-menu" role="menu">
             <button type="button" role="menuitem" onClick={menuAction(openDownloadData)}>
               Download data
-              <small>{userType === 'free' ? `${downloadsRemaining} left today` : 'Unlimited'}</small>
             </button>
             <button type="button" role="menuitem" onClick={menuAction(toggleDownloadModal)}>Download filtered data</button>
             <button type="button" role="menuitem" onClick={menuAction(toggleScreenshotModal)}>Download screenshot</button>

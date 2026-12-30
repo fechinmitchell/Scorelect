@@ -260,7 +260,7 @@ export default function ClubPage() {
       {!status.active || club.status === 'trial'
         ? <button type="button" className="cl-btn cl-btn-primary" onClick={payNow}>{club.status === 'trial' ? 'Pay now' : 'Pay to unlock tagging'}</button>
         : <button type="button" className="cl-btn" onClick={manageBilling}>Manage billing</button>}
-      {!status.active && <small className="cl-muted">Everyone can still view the club's data. Tagging and uploads are paused until the plan is paid.</small>}
+      {!status.active && <small className="cl-muted">Everyone can still view the club's data. Tagging is paused until the plan is paid.</small>}
     </section>
   );
 
@@ -474,7 +474,7 @@ export default function ClubPage() {
 
       {!status.active && (
         <div className="cl-alert is-warn" role="status">
-          {club.name}'s plan isn't active ({status.label.toLowerCase()}). Everyone can still view the data, but tagging and uploads are paused.
+          {club.name}'s plan isn't active ({status.label.toLowerCase()}). Everyone can still view the data, but tagging is paused.
           {isOwner && <button type="button" className="cl-link" onClick={payNow}>Sort it out</button>}
         </div>
       )}

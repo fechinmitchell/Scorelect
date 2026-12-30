@@ -5,19 +5,24 @@
 // - /testing?view=record         enter results for the whole squad on one date
 // - /testing?view=test           add a test (&test=<id> edits one)
 // - /testing?view=players        add and remove players
+// - /testing?view=submit         a player sends in their own result, for an analyst to approve
+// Only the club's owner and analysts can change anything. Players and coaches can look.
+// Submitting needs TESTING_IN_FIREBASE (see TestingData.js).
 // Saving and all the sums are in TestingData.js.
 // People who aren't in a club yet, and have nothing saved, see made-up results (exampleTesting.js) they can't change.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import useIsPhone from './components/useIsPhone';
 import {
-  EMPTY, GROUPS, MEASURES, bestOf, dayNumber, describeChange, formatAverage, formatValue, isBetter, loadTesting,
-  monthsAgo, newId, parseValue, playerResults, saveTesting, showDate, squadAverages, testDetail, testLabel,
+  EMPTY, GROUPS, MEASURES, TESTING_IN_FIREBASE, approveSubmission, bestOf, dayNumber, declineSubmission, describeChange,
+  formatAverage, formatValue, guessPlayer, isBetter, loadFromBrowser, loadSubmissions, loadTesting, monthsAgo, newId,
+  parseValue, playerResults, removeSubmission, saveTesting, showDate, squadAverages, submitResult, testDetail, testLabel,
   testResults, today, usualBetter,
 } from './TestingData';
 import { useClub } from './components/ClubContext';
 import { EXAMPLE_TESTING } from './exampleTesting';
 import './Testing.css';
+import './TestingSubmissions.css';
 import './components/ClubCode.css';
 
 /* ============================== small pieces ============================== */
@@ -65,7 +70,7 @@ function Empty({ title, text, button, onClick }) {
     <section className="sft-card sft-empty">
       <h2>{title}</h2>
       <p>{text}</p>
-      <button type="button" className="sft-btn is-primary" onClick={onClick}>{button}</button>
+      {button && <button type="button" className="sft-btn is-primary" onClick={onClick}>{button}</button>}
     </section>
   );
 }
@@ -230,7 +235,7 @@ function SquadView({ data, test, open, isPhone, readOnly }) {
 
   if (!results.length) {
     return (
-      <Empty title={testLabel(test)} text="No results yet. Record the first set to start tracking your squad." button="Record results" onClick={() => open({ view: 'record', test: test.id })} />
+      <Empty title={testLabel(test)} text={readOnly ? 'No results yet.' : 'No results yet. Record the first set to start tracking your squad.'} button={readOnly ? null : 'Record results'} onClick={() => open({ view: 'record', test: test.id })} />
     );
   }
 
@@ -441,7 +446,7 @@ function PlayerView({ data, player, testId, open, commit, isPhone }) {
         </label>
       </header>
       {!main ? (
-        <Empty title="No results yet" text={`${player.name} has no test results.`} button="Record results" onClick={() => open({ view: 'record' })} />
+        <Empty title="No results yet" text={`${player.name} has no test results.`} button={commit ? 'Record results' : null} onClick={() => open({ view: 'record' })} />
       ) : (
         <>
           <div className={`sft-pair ${second ? '' : 'is-single'}`}>
@@ -740,6 +745,132 @@ function PlayersView({ data, open, commit }) {
   );
 }
 
+/* ============================== results sent in by players ============================== */
+function SubmitView({ data, startTest, mine, open, onSubmit }) {
+  const [testId, setTestId] = useState(startTest.id);
+  const [date, setDate] = useState(today());
+  const [typed, setTyped] = useState('');
+  const [error, setError] = useState('');
+  const [sending, setSending] = useState(false);
+  const test = data.tests.find((t) => t.id === testId) || startTest;
+
+  const send = async (e) => {
+    e.preventDefault();
+    const parsed = parseValue(test, typed);
+    if (parsed.error) { setError(parsed.error); return; }
+    if (!date || date > today()) { setError('Choose a date that is not in the future'); return; }
+    if (mine.some((s) => s.status === 'pending' && s.testId === test.id && s.date === date)) {
+      setError('You already have a result waiting for that test and date');
+      return;
+    }
+    setSending(true);
+    const ok = await onSubmit({ testId: test.id, date, value: parsed.value });
+    setSending(false);
+    if (ok) open({ test: test.id });
+  };
+
+  return (
+    <form className="sft-narrow is-form" onSubmit={send} noValidate>
+      <header className="sft-title">
+        <button type="button" className="sft-link sft-back" onClick={() => open({ test: test.id })}>← Testing</button>
+        <h1>Submit a result</h1>
+      </header>
+      <p className="sft-intro">Your analyst checks it before it's added.</p>
+      <TestSelect tests={data.tests} value={test.id} onChange={(id) => { setTestId(id); setTyped(''); setError(''); }} />
+      <label className="sft-field"><span className="sft-label">Date you did it</span>
+        <input className="sft-input" type="date" value={date} max={today()} onChange={(e) => { setDate(e.target.value); setError(''); }} />
+      </label>
+      <label className="sft-field"><span className="sft-label">Result, in {test.unit}</span>
+        <input
+          className="sft-input"
+          inputMode={test.unit === 'min:sec' || test.unit === 'reps' ? 'numeric' : 'decimal'}
+          autoComplete="off"
+          placeholder={test.unit === 'min:sec' ? '0:00' : ''}
+          value={typed}
+          onChange={(e) => { setTyped(e.target.value); setError(''); }}
+        />
+        {test.unit === 'min:sec' && <span className="sft-help">Type 453 for 4:53.</span>}
+      </label>
+      {error && <p className="sft-error" role="alert">{error}</p>}
+      <div className="sft-actions">
+        <button type="button" className="sft-btn" onClick={() => open({ test: test.id })}>Cancel</button>
+        <button type="submit" className="sft-btn is-primary" disabled={sending || !typed.trim()}>{sending ? 'Sending…' : 'Submit result'}</button>
+      </div>
+    </form>
+  );
+}
+
+// What a player has sent in that hasn't been approved
+function MySubmissions({ data, list, onRemove }) {
+  const shown = list.filter((s) => s.status !== 'approved' && data.tests.some((t) => t.id === s.testId));
+  if (!shown.length) return null;
+  return (
+    <section className="sft-card sft-subs">
+      <h2>Your submitted results</h2>
+      {shown.map((s) => {
+        const test = data.tests.find((t) => t.id === s.testId);
+        const waiting = s.status === 'pending';
+        return (
+          <div key={s.id} className="sft-sub">
+            <div><strong>{formatValue(test, s.value)}</strong><span>{testLabel(test)}, {showDate(s.date)}</span></div>
+            <span className={`sft-change ${waiting ? 'is-same' : 'is-bad'}`}>{waiting ? 'Waiting for approval' : 'Not approved'}</span>
+            <button type="button" className="sft-link" onClick={() => onRemove(s)}>{waiting ? 'Withdraw' : 'Remove'}</button>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function ApprovalRow({ data, sub, onApprove, onDecline }) {
+  const test = data.tests.find((t) => t.id === sub.testId);
+  const [choice, setChoice] = useState(null); // null until the analyst picks someone
+  const [busy, setBusy] = useState(false);
+  const playerId = choice ?? guessPlayer(data.players, sub);
+  const own = test && playerId && playerId !== 'new' ? playerResults(data, test.id, playerId) : [];
+  const replaces = own.find((r) => r.date === sub.date);
+  const earlier = own.filter((r) => r.date < sub.date);
+  const before = earlier[earlier.length - 1];
+  const run = async (job) => { setBusy(true); await job(); setBusy(false); };
+
+  return (
+    <div className="sft-sub is-approval">
+      <div><strong>{sub.name}</strong><span>{test ? `${testLabel(test)}, ${showDate(sub.date)}` : 'This test has been deleted'}</span></div>
+      {test && (
+        <div>
+          <strong>{formatValue(test, sub.value)}</strong>
+          {replaces ? <span className="sft-error">Replaces {formatValue(test, replaces.value)}</span>
+            : before ? <Change test={test} from={before.value} to={sub.value} />
+              : playerId && <span className="sft-change is-same">First test</span>}
+        </div>
+      )}
+      {test && (
+        <label className="sft-field"><span className="sft-label">Add it to</span>
+          <select className="sft-input" value={playerId} onChange={(e) => setChoice(e.target.value)}>
+            <option value="" disabled>Choose a player</option>
+            {data.players.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            <option value="new">Add {sub.name} as a new player</option>
+          </select>
+        </label>
+      )}
+      <div className="sft-actions">
+        <button type="button" className="sft-btn" disabled={busy} onClick={() => run(() => onDecline(sub))}>Decline</button>
+        {test && <button type="button" className="sft-btn is-primary" disabled={busy || !playerId} onClick={() => run(() => onApprove(sub, playerId))}>Approve</button>}
+      </div>
+    </div>
+  );
+}
+
+function Approvals({ data, list, onApprove, onDecline }) {
+  if (!list.length) return null;
+  return (
+    <section className="sft-card sft-subs">
+      <h2>{list.length} {list.length === 1 ? 'result' : 'results'} to approve</h2>
+      {list.map((s) => <ApprovalRow key={s.id} data={data} sub={s} onApprove={onApprove} onDecline={onDecline} />)}
+    </section>
+  );
+}
+
 /* ============================== page ============================== */
 export default function Testing() {
   const isPhone = useIsPhone();
@@ -749,27 +880,75 @@ export default function Testing() {
   const [loadState, setState] = useState('loading'); // loading, ready or failed
   const [saveError, setSaveError] = useState(false);
 
+  const [submissions, setSubmissions] = useState([]);
+  const [inBrowser, setInBrowser] = useState(null); // results saved here before the club's were shared
+
+  // Where results are saved: the club's records, or this browser
+  const uid = club.user?.uid;
+  const clubId = TESTING_IN_FIREBASE && club.activeClub ? club.activeClub.id : null;
+  const waiting = TESTING_IN_FIREBASE && club.loading && !club.activeClub;
+  const isEditor = !club.isViewer;
+  const canSubmit = Boolean(clubId) && club.role === 'player';
+
   useEffect(() => {
+    if (waiting) return undefined;
     let here = true;
-    loadTesting()
-      .then((loaded) => { if (here) { setData(loaded); setState('ready'); } })
+    setState('loading');
+    setSubmissions([]);
+    setInBrowser(null);
+    loadTesting(clubId)
+      .then((loaded) => {
+        if (!here) return;
+        setData(loaded);
+        setState('ready');
+        if (!clubId) return;
+        if (isEditor && !loaded.players.length && !loaded.tests.length) {
+          try { const old = loadFromBrowser(); if (old.players.length || old.tests.length) setInBrowser(old); } catch { /* nothing to bring over */ }
+        }
+        if (isEditor || canSubmit) {
+          loadSubmissions(clubId, uid, isEditor)
+            .then((list) => { if (here) setSubmissions(list); })
+            .catch((e) => console.warn('[Testing] submissions', e));
+        }
+      })
       .catch(() => { if (here) setState('failed'); });
     return () => { here = false; };
-  }, []);
+  }, [clubId, waiting, uid, isEditor, canSubmit]);
 
-  // Shows the change only once it has been saved
-  const commit = async (next) => {
+  // Runs one save. Anything on screen changes only once it has worked.
+  const attempt = async (job) => {
     try {
-      await saveTesting(next);
-      setData(next);
+      await job();
       setSaveError(false);
       return true;
-    } catch {
+    } catch (e) {
+      console.warn('[Testing] save', e);
       setSaveError(true);
       window.scrollTo({ top: 0 });
       return false;
     }
   };
+  const commit = (next) => attempt(async () => {
+    await saveTesting(next, { clubId, before: saved, uid });
+    setData(next);
+  });
+  const dropSubmission = (s) => setSubmissions((list) => list.filter((x) => x.id !== s.id));
+  const submit = (entry) => attempt(async () => {
+    const name = club.activeClub?.myMember?.name || club.user?.displayName || club.user?.email || 'Player';
+    const sent = await submitResult(clubId, { ...entry, uid, name });
+    setSubmissions((list) => [sent, ...list]);
+  });
+  const withdraw = (s) => attempt(async () => { await removeSubmission(clubId, s.id); dropSubmission(s); });
+  const decline = (s) => attempt(async () => { await declineSubmission(clubId, s.id, uid); dropSubmission(s); });
+  const approve = (s, playerId) => attempt(async () => {
+    setData(await approveSubmission(clubId, s, playerId, saved, uid));
+    dropSubmission(s);
+  });
+  const bringOver = () => attempt(async () => {
+    await saveTesting(inBrowser, { clubId, uid });
+    setData(inBrowser);
+    setInBrowser(null);
+  });
   const open = (next) => {
     setParams(next);
     window.scrollTo({ top: 0 });
@@ -786,7 +965,10 @@ export default function Testing() {
   if (club.loading) state = 'loading';
   else if (readOnly) state = 'ready';
 
-  const view = readOnly ? null : params.get('view');
+  // Players and coaches in a club can look but not change anything
+  const viewOnly = readOnly || club.isViewer;
+  const wanted = params.get('view');
+  const view = !viewOnly || (canSubmit && wanted === 'submit') ? wanted : null;
   const picked = data.tests.find((t) => t.id === params.get('test'));
   const player = data.players.find((p) => p.id === params.get('player'));
   const ordered = useMemo(() => Object.keys(GROUPS).flatMap((g) => data.tests.filter((t) => t.group === g)), [data.tests]);
@@ -799,7 +981,8 @@ export default function Testing() {
   else if (view === 'players') body = <PlayersView data={data} open={open} commit={commit} />;
   else if (view === 'test') body = <TestForm key={picked ? picked.id : 'new'} data={data} editing={picked} open={open} commit={commit} />;
   else if (view === 'record' && test && !needsPlayers) body = <RecordView data={data} startTest={test} open={open} commit={commit} isPhone={isPhone} />;
-  else if (player) body = <PlayerView data={data} player={player} testId={picked?.id} open={open} commit={readOnly ? undefined : commit} isPhone={isPhone} />;
+  else if (view === 'submit' && canSubmit && test) body = <SubmitView data={data} startTest={test} mine={submissions} open={open} onSubmit={submit} />;
+  else if (player) body = <PlayerView data={data} player={player} testId={picked?.id} open={open} commit={viewOnly ? undefined : commit} isPhone={isPhone} />;
   else {
     const ready = test && !needsPlayers;
     body = (
@@ -808,17 +991,27 @@ export default function Testing() {
           <div className="sft-title is-main"><h1>Testing</h1>{!isPhone && <p>Strength and fitness results for your squad</p>}</div>
           <div className="sft-buttons">
             {readOnly && canStart && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'players' })}>Start your own squad</button>}
-            {!readOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'players' })}>Players</button>}
-            {!readOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'test' })}>Add a test</button>}
-            {ready && !readOnly && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
+            {canSubmit && test && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'submit', test: test.id })}>Submit a result</button>}
+            {!viewOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'players' })}>Players</button>}
+            {!viewOnly && <button type="button" className="sft-btn" onClick={() => open({ view: 'test' })}>Add a test</button>}
+            {ready && !viewOnly && <button type="button" className="sft-btn is-primary" onClick={() => open({ view: 'record', test: test.id })}>Record results</button>}
           </div>
         </header>
-        {needsPlayers && <Empty title="Add your players" text="Paste your squad once, then record results for everyone in one list." button="Add players" onClick={() => open({ view: 'players' })} />}
-        {!needsPlayers && !test && <Empty title="Add your first test" text="For example, bench press as a 3 rep max, or the Bronco as a time." button="Add a test" onClick={() => open({ view: 'test' })} />}
+        {inBrowser && (
+          <div className="jc-banner" role="note">
+            <span><strong>You have results saved in this browser.</strong> Add them to {club.activeClub.name} so the whole club can see them.</span>
+            <button type="button" className="jc-btn is-primary" onClick={bringOver}>Add them</button>
+          </div>
+        )}
+        {clubId && isEditor && <Approvals data={data} list={submissions} onApprove={approve} onDecline={decline} />}
+        {canSubmit && <MySubmissions data={data} list={submissions} onRemove={withdraw} />}
+        {viewOnly && !ready && !(canSubmit && test) && <Empty title="No results yet" text="They'll show here once your analyst adds them." />}
+        {!viewOnly && needsPlayers && <Empty title="Add your players" text="Paste your squad once, then record results for everyone in one list." button="Add players" onClick={() => open({ view: 'players' })} />}
+        {!viewOnly && !needsPlayers && !test && <Empty title="Add your first test" text="For example, bench press as a 3 rep max, or the Bronco as a time." button="Add a test" onClick={() => open({ view: 'test' })} />}
         {ready && (
           <div className="sft-main">
             {isPhone ? <TestSelect tests={data.tests} value={test.id} onChange={(id) => open({ test: id })} /> : <TestList tests={data.tests} current={test.id} open={open} />}
-            <SquadView key={test.id} data={data} test={test} open={open} isPhone={isPhone} readOnly={readOnly} />
+            <SquadView key={test.id} data={data} test={test} open={open} isPhone={isPhone} readOnly={viewOnly} />
           </div>
         )}
       </>
